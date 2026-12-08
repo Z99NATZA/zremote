@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+tokio.workspace = true
+tracing.workspace = true
 zremote-capture.workspace = true
 zremote-codec.workspace = true
 zremote-input.workspace = true

@@ -11,6 +11,7 @@ pub mod input;
 pub mod keys;
 pub mod media;
 pub mod message;
+pub mod slot;
 pub mod wire;
 
 pub use input::{InputEvent, MouseButton, NormPos, WHEEL_DELTA};

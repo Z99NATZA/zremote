@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+quinn.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 zremote-codec.workspace = true
 zremote-net.workspace = true
 zremote-proto.workspace = true

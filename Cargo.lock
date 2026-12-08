@@ -1469,6 +1469,7 @@ dependencies = [
  "tracing-subscriber",
  "zremote-client",
  "zremote-host",
+ "zremote-net",
  "zremote-proto",
 ]
 
@@ -1488,6 +1489,9 @@ dependencies = [
 name = "zremote-client"
 version = "0.1.0"
 dependencies = [
+ "quinn",
+ "tokio",
+ "tracing",
  "zremote-codec",
  "zremote-net",
  "zremote-proto",
@@ -1508,6 +1512,8 @@ dependencies = [
 name = "zremote-host"
 version = "0.1.0"
 dependencies = [
+ "tokio",
+ "tracing",
  "zremote-capture",
  "zremote-codec",
  "zremote-input",
