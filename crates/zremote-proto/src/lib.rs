@@ -6,6 +6,7 @@
 //! - Mouse positions travel as [`NormPos`] (fraction of the screen), never as pixels.
 //! - Timestamps are microseconds of the host's monotonic clock.
 
+pub mod clock;
 pub mod input;
 pub mod keys;
 pub mod media;

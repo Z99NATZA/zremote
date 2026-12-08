@@ -3,6 +3,7 @@
 mod deps;
 mod footprint;
 mod report;
+mod tools;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -14,6 +15,8 @@ usage: cargo xtask <command>
 
   footprint [--no-clean]   build profile `dist`, report binary size / deps / build time
   check-deps               enforce crate dependency rules (docs/architecture.md)
+  fetch-tools              download Xvfb/Xephyr/nasm into .tools/ (no sudo)
+  test-x11                 run all tests with X11 integration tests on a fresh Xvfb
   dist-windows             cross-compile zremote.exe with cargo-xwin
   perf                     latency benchmark (Phase 1)";
 
@@ -22,6 +25,8 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("footprint") => footprint::run(!args.iter().any(|a| a == "--no-clean")),
         Some("check-deps") => deps::run(),
+        Some("fetch-tools") => tools::fetch(),
+        Some("test-x11") => tools::test_x11(),
         Some("dist-windows") => dist_windows(),
         Some("perf") => bail!("perf harness arrives in Phase 1"),
         _ => {

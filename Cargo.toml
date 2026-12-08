@@ -24,8 +24,10 @@ zremote-client = { path = "crates/zremote-client" }
 anyhow = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs", "mm", "event"] }
 thiserror = "2"
 tracing = "0.1"
+x11rb = { version = "0.14", default-features = false, features = ["shm", "damage", "xtest", "xfixes", "randr"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "std"] }
 
 [workspace.lints.rust]

@@ -9,7 +9,15 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+tracing.workspace = true
 zremote-proto.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+x11rb.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb.workspace = true
 
 [lints]
 workspace = true
