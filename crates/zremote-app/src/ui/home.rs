@@ -1,14 +1,15 @@
 //! Home screen: this machine's address + PIN, and a form to connect elsewhere.
 
-use std::net::SocketAddr;
-
 use egui::{Align, Layout, RichText};
+use zremote_client::Target;
 use zremote_host::HostState;
+use zremote_net::rendezvous::ServerAddrs;
+use zremote_proto::signal;
 
 use super::theme;
 
 pub enum HomeAction {
-    Connect { addr: SocketAddr, pin: String },
+    Connect { target: Target, pin: String },
     KickController,
 }
 
@@ -32,6 +33,8 @@ impl Home {
         &mut self,
         ui: &mut egui::Ui,
         host: &HostState,
+        my_id: Option<u64>,
+        server: Option<ServerAddrs>,
         my_pin: &str,
         connecting: bool,
     ) -> Option<HomeAction> {
@@ -42,7 +45,10 @@ impl Home {
                 ui.label(RichText::new("เครื่องนี้").color(theme::TEXT_MUTED));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 40.0;
-                    big_value(ui, "ที่อยู่", &self.my_address(host));
+                    match my_id {
+                        Some(id) => big_value(ui, "ID", &signal::format_id(id)),
+                        None => big_value(ui, "ที่อยู่", &self.my_address(host)),
+                    }
                     big_value(ui, "PIN", my_pin);
                 });
 
@@ -75,7 +81,11 @@ impl Home {
                 ui.horizontal(|ui| {
                     let a = ui.add_sized(
                         [220.0, 34.0],
-                        egui::TextEdit::singleline(&mut self.addr).hint_text("IP"),
+                        egui::TextEdit::singleline(&mut self.addr).hint_text(if server.is_some() {
+                            "ID หรือ IP"
+                        } else {
+                            "IP"
+                        }),
                     );
                     let p = ui.add_sized(
                         [110.0, 34.0],
@@ -98,16 +108,23 @@ impl Home {
                 }
 
                 if submit && !connecting {
-                    match crate::cli::resolve(&self.addr) {
-                        Ok(addr) if !self.pin.trim().is_empty() => {
+                    let target = match (signal::parse_id(&self.addr), server) {
+                        (Some(id), Some(server)) => Ok(Target::Id { server, id }),
+                        (Some(_), None) => Err("ยังไม่ได้ตั้งค่า server สำหรับเชื่อมต่อด้วย ID"),
+                        (None, _) => crate::cli::resolve(&self.addr)
+                            .map(Target::Direct)
+                            .map_err(|_| "ที่อยู่ไม่ถูกต้อง"),
+                    };
+                    match target {
+                        Ok(_) if self.pin.trim().is_empty() => self.error = Some("ใส่ PIN".into()),
+                        Ok(target) => {
                             self.error = None;
                             action = Some(HomeAction::Connect {
-                                addr,
+                                target,
                                 pin: self.pin.trim().to_owned(),
                             });
                         }
-                        Ok(_) => self.error = Some("ใส่ PIN".into()),
-                        Err(_) => self.error = Some("ที่อยู่ไม่ถูกต้อง".into()),
+                        Err(e) => self.error = Some(e.into()),
                     }
                 }
             });

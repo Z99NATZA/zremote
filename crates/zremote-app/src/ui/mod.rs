@@ -22,8 +22,9 @@ use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId};
-use zremote_client::{ClientConfig, Session, SessionState};
+use zremote_client::{ClientConfig, Session, SessionState, Target};
 use zremote_host::{Host, HostConfig};
+use zremote_net::rendezvous::{Identity, ServerAddrs};
 
 const HOME_SIZE: winit::dpi::LogicalSize<f64> = winit::dpi::LogicalSize::new(600.0, 380.0);
 
@@ -38,12 +39,12 @@ enum UserEvent {
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// `auto_connect`: connect to this address with this PIN as soon as the window is up.
-pub fn run(auto_connect: Option<(std::net::SocketAddr, String)>) -> Result<()> {
+pub fn run(auto_connect: Option<(Target, String)>) -> Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let proxy = Arc::new(Mutex::new(event_loop.create_proxy()));
     let mut app = App::new(proxy);
-    if let Some((addr, pin)) = auto_connect {
-        app.connect(addr, pin);
+    if let Some((target, pin)) = auto_connect {
+        app.connect(target, pin);
     }
     event_loop.run_app(&mut app)?;
     Ok(())
@@ -64,13 +65,22 @@ struct App {
     home: Home,
     remote: Option<Remote>,
     repaint_at: Option<Instant>,
+    server: Option<ServerAddrs>,
+    saved_identity: Option<Identity>,
 }
 
 impl App {
     fn new(proxy: Arc<Mutex<EventLoopProxy<UserEvent>>>) -> Self {
         let pin = zremote_net::generate_pin();
         let wake = waker(&proxy);
-        let host = Host::start(HostConfig::new(pin.clone()), move || wake());
+        let server = crate::config::server(None).unwrap_or_else(|e| {
+            tracing::warn!("rendezvous server setting ignored: {e:#}");
+            None
+        });
+        let mut cfg = HostConfig::new(pin.clone());
+        let saved_identity = server.map(|_| crate::config::identity());
+        cfg.rendezvous = server.zip(saved_identity.clone());
+        let host = Host::start(cfg, move || wake());
         Self {
             proxy,
             gfx: None,
@@ -79,14 +89,16 @@ impl App {
             home: Home::new(),
             remote: None,
             repaint_at: None,
+            server,
+            saved_identity,
         }
     }
 
-    fn connect(&mut self, addr: std::net::SocketAddr, pin: String) {
+    fn connect(&mut self, target: Target, pin: String) {
         let wake = waker(&self.proxy);
         let session = Session::connect(
             ClientConfig {
-                addr,
+                target,
                 pin,
                 name: zremote_net::local_name(),
             },
@@ -126,13 +138,26 @@ impl App {
         }
 
         let host_state = self.host.state();
+        let my_id = self.host.id();
+        // The server may hand us a new ID (old one taken): keep what it registered.
+        if let Some(identity) = self.host.identity()
+            && self.saved_identity.as_ref() != Some(&identity)
+        {
+            let _ = crate::config::save_identity(&identity);
+            self.saved_identity = Some(identity);
+        }
+        let server = self.server;
         let connecting = self.remote.is_some() && peer.is_none();
         let mut home_action = None;
         let mut remote_action = None;
         gfx.egui
             .run(&gfx.win.window, |ui| match (&mut self.remote, &peer) {
                 (Some(r), Some(name)) => remote_action = r.ui(ui, name),
-                _ => home_action = self.home.ui(ui, &host_state, &self.pin, connecting),
+                _ => {
+                    home_action =
+                        self.home
+                            .ui(ui, &host_state, my_id, server, &self.pin, connecting);
+                }
             });
 
         // SAFETY: GL context is current on this thread.
@@ -150,18 +175,7 @@ impl App {
         gfx.win.window.set_visible(true);
 
         match home_action {
-            Some(HomeAction::Connect { addr, pin }) => {
-                let wake = waker(&self.proxy);
-                let session = Session::connect(
-                    ClientConfig {
-                        addr,
-                        pin,
-                        name: zremote_net::local_name(),
-                    },
-                    move || wake(),
-                );
-                self.remote = Some(Remote::new(session));
-            }
+            Some(HomeAction::Connect { target, pin }) => self.connect(target, pin),
             Some(HomeAction::KickController) => self.host.disconnect(),
             None => {}
         }

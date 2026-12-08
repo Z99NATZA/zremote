@@ -19,15 +19,24 @@ use std::time::Duration;
 pub use stats::Stats;
 use tokio::sync::mpsc as tmpsc;
 pub use zremote_codec as codec;
+use zremote_net::rendezvous::ServerAddrs;
 use zremote_net::{FramedSend, NetError, VideoRecv};
 use zremote_proto::slot::Latest;
 use zremote_proto::{Control, InputEvent, VideoHeader, clock};
 
 #[derive(Clone, Debug)]
 pub struct ClientConfig {
-    pub addr: SocketAddr,
+    pub target: Target,
     pub pin: String,
     pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// LAN / VPN / public IP.
+    Direct(SocketAddr),
+    /// By ID through a rendezvous server (hole punching, relay fallback).
+    Id { server: ServerAddrs, id: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +62,7 @@ struct Shared {
     spare: Latest<Vec<u8>>,
     stats: Stats,
     closing: AtomicBool,
+    close_now: tokio::sync::Notify,
     want_keyframe: AtomicBool,
 }
 
@@ -72,6 +82,7 @@ impl Session {
             spare: Latest::new(),
             stats: Stats::default(),
             closing: AtomicBool::new(false),
+            close_now: tokio::sync::Notify::new(),
             want_keyframe: AtomicBool::new(false),
         });
         let (input_tx, input_rx) = tmpsc::unbounded_channel();
@@ -131,6 +142,7 @@ impl Session {
 
     pub fn disconnect(&self) {
         self.shared.closing.store(true, Ordering::SeqCst);
+        self.shared.close_now.notify_one();
     }
 }
 
@@ -149,7 +161,16 @@ fn describe(e: &NetError) -> String {
         }
         NetError::Auth(AuthError::VersionMismatch) => "เวอร์ชันไม่ตรงกัน".into(),
         NetError::HostNotAuthentic => "ปลายทางยืนยันตัวตนไม่ผ่าน".into(),
-        NetError::Connection(quinn_err) => format!("การเชื่อมต่อหลุด ({quinn_err})"),
+        NetError::Connection(c)
+        | NetError::Read(quinn::ReadExactError::ReadError(quinn::ReadError::ConnectionLost(c))) => {
+            match c {
+                quinn::ConnectionError::ApplicationClosed(a) if a.error_code == 2u32.into() => {
+                    "ปลายทางกำลังถูกใช้งานอยู่".into()
+                }
+                quinn::ConnectionError::TimedOut => "การเชื่อมต่อหลุด (หมดเวลา)".into(),
+                other => format!("การเชื่อมต่อหลุด ({other})"),
+            }
+        }
         NetError::Connect(_) => "ที่อยู่ไม่ถูกต้อง".into(),
         other => other.to_string(),
     }
@@ -161,13 +182,25 @@ async fn run(
     mut input_rx: tmpsc::UnboundedReceiver<InputEvent>,
     on_update: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), NetError> {
-    let endpoint = zremote_net::client_endpoint()?;
-    let conn = tokio::time::timeout(
-        Duration::from_secs(10),
-        zremote_net::connect(&endpoint, config.addr),
-    )
-    .await
-    .map_err(|_| NetError::Protocol("เชื่อมต่อไม่ได้ (หมดเวลา)".into()))??;
+    let (endpoint, conn) = match config.target {
+        Target::Direct(addr) => {
+            let endpoint = zremote_net::client_endpoint()?;
+            let conn = tokio::time::timeout(
+                Duration::from_secs(10),
+                zremote_net::connect(&endpoint, addr),
+            )
+            .await
+            .map_err(|_| NetError::Protocol("เชื่อมต่อไม่ได้ (หมดเวลา)".into()))??;
+            (endpoint, conn)
+        }
+        Target::Id { server, id } => {
+            let try_direct = std::env::var_os("ZREMOTE_FORCE_RELAY").is_none();
+            let (endpoint, conn, relayed) =
+                zremote_net::rendezvous::client_connect(server, id, try_direct).await?;
+            shared.stats.set_relayed(relayed);
+            (endpoint, conn)
+        }
+    };
     let auth = zremote_net::client_handshake(&conn, &config.pin, &config.name).await?;
     let (mut ctrl_send, mut ctrl_recv) = (auth.send, auth.recv);
 
@@ -230,6 +263,10 @@ async fn run(
         let mut last_ping = 0u64;
         loop {
             tokio::select! {
+                () = shared.close_now.notified() => {
+                    let _ = ctrl_send.send(&Control::Bye(zremote_proto::ByeReason::UserClosed)).await;
+                    return Ok::<_, NetError>(());
+                }
                 _ = tick.tick() => {
                     if shared.closing.load(Ordering::SeqCst) {
                         let _ = ctrl_send.send(&Control::Bye(zremote_proto::ByeReason::UserClosed)).await;

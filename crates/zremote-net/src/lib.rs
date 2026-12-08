@@ -9,6 +9,7 @@ mod auth;
 mod endpoint;
 mod framed;
 mod limiter;
+pub mod rendezvous;
 mod tls;
 
 pub use auth::{Authenticated, client_handshake, host_handshake};

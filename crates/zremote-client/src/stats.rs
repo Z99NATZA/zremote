@@ -23,6 +23,7 @@ struct Inner {
     latencies_us: Vec<u64>,
     last_latency_us: Option<u64>,
     frames_total: u64,
+    relayed: bool,
 }
 
 /// A copy of the current numbers.
@@ -33,6 +34,8 @@ pub struct Snapshot {
     pub kbps: f32,
     pub latency_ms: Option<f32>,
     pub frames_total: u64,
+    /// Traffic goes through the rendezvous server's relay (no direct path).
+    pub relayed: bool,
 }
 
 impl Stats {
@@ -48,6 +51,10 @@ impl Stats {
             Some(r) => (r * 7 + rtt) / 8,
             None => rtt,
         });
+    }
+
+    pub(crate) fn set_relayed(&self, relayed: bool) {
+        self.lock().relayed = relayed;
     }
 
     pub(crate) fn on_received(&self, _h: &VideoHeader, bytes: usize) {
@@ -86,6 +93,7 @@ impl Stats {
             kbps: s.kbps,
             latency_ms: s.last_latency_us.map(|l| l as f32 / 1000.0),
             frames_total: s.frames_total,
+            relayed: s.relayed,
         }
     }
 

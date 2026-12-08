@@ -20,11 +20,21 @@ fn transport() -> Arc<TransportConfig> {
     Arc::new(t)
 }
 
-/// Host side: listen for clients.
-pub fn server_endpoint(addr: SocketAddr) -> Result<Endpoint, NetError> {
+pub(crate) fn server_config_with_transport() -> Result<ServerConfig, NetError> {
     let mut cfg = ServerConfig::with_crypto(Arc::new(tls::server_config()?));
     cfg.transport_config(transport());
-    Ok(Endpoint::server(cfg, addr)?)
+    Ok(cfg)
+}
+
+pub(crate) fn client_config_with_transport() -> Result<ClientConfig, NetError> {
+    let mut cfg = ClientConfig::new(Arc::new(tls::client_config()?));
+    cfg.transport_config(transport());
+    Ok(cfg)
+}
+
+/// Host side: listen for clients.
+pub fn server_endpoint(addr: SocketAddr) -> Result<Endpoint, NetError> {
+    Ok(Endpoint::server(server_config_with_transport()?, addr)?)
 }
 
 /// Client side: an endpoint on an ephemeral port.
@@ -32,9 +42,7 @@ pub fn client_endpoint() -> Result<Endpoint, NetError> {
     let bind: SocketAddr = "[::]:0".parse().expect("valid addr");
     let mut ep = Endpoint::client(bind)
         .or_else(|_| Endpoint::client("0.0.0.0:0".parse().expect("valid addr")))?;
-    let mut cfg = ClientConfig::new(Arc::new(tls::client_config()?));
-    cfg.transport_config(transport());
-    ep.set_default_client_config(cfg);
+    ep.set_default_client_config(client_config_with_transport()?);
     Ok(ep)
 }
 

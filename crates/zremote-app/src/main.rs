@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cli;
+mod config;
 mod ui;
 
 fn main() -> anyhow::Result<()> {
@@ -34,8 +35,8 @@ fn main() -> anyhow::Result<()> {
             // `zremote --connect ADDR --pin PIN`: open the app and connect right away.
             let a = cli::Args::new(args);
             let auto = match a.value("--connect") {
-                Some(addr) => Some((
-                    cli::resolve(addr)?,
+                Some(t) => Some((
+                    cli::target(t, a.value("--server"))?,
                     a.value("--pin").unwrap_or("").to_owned(),
                 )),
                 None => None,

@@ -3917,6 +3917,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "zremote-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "quinn",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zremote-net",
+ "zremote-proto",
+]
+
+[[package]]
 name = "zruntime"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

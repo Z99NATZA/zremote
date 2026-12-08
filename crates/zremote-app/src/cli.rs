@@ -1,8 +1,8 @@
 //! Headless modes, used by tests and the perf harness.
 //!
 //! ```text
-//! zremote host    [--listen ADDR] [--pin PIN] [--fps N]
-//! zremote connect ADDR --pin PIN [--seconds N] [--json] [--measure]
+//! zremote host    [--listen ADDR] [--pin PIN] [--fps N] [--server S]
+//! zremote connect ID|ADDR --pin PIN [--server S] [--seconds N] [--json] [--measure]
 //! ```
 //! `--measure` reads the glass-to-glass marker painted by `cargo xtask perf`.
 //! ```text
@@ -12,7 +12,7 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use zremote_client::{ClientConfig, Session, SessionState};
+use zremote_client::{ClientConfig, Session, SessionState, Target};
 use zremote_host::{Host, HostConfig, HostState};
 
 pub struct Args(Vec<String>);
@@ -66,6 +66,16 @@ pub fn resolve(addr: &str) -> Result<SocketAddr> {
         .with_context(|| format!("no address for {addr}"))
 }
 
+/// What the user typed: a 9-digit ID (needs a rendezvous server) or an IP / host name.
+pub fn target(text: &str, server_flag: Option<&str>) -> Result<Target> {
+    if let Some(id) = zremote_proto::signal::parse_id(text) {
+        let server = crate::config::server(server_flag)?
+            .context("connecting by ID needs a server: --server, ZREMOTE_SERVER or config file")?;
+        return Ok(Target::Id { server, id });
+    }
+    Ok(Target::Direct(resolve(text)?))
+}
+
 pub fn host(args: &Args) -> Result<()> {
     let mut cfg = HostConfig::new(
         args.value("--pin")
@@ -78,6 +88,10 @@ pub fn host(args: &Args) -> Result<()> {
     if let Some(f) = args.value("--fps") {
         cfg.fps = f.parse().context("--fps")?;
     }
+    if let Some(server) = crate::config::server(args.value("--server"))? {
+        cfg.rendezvous = Some((server, crate::config::identity()));
+    }
+    let with_id = cfg.rendezvous.is_some();
     let pin = cfg.pin.clone();
     let host = Host::start(cfg, || {});
     // Wait until listening so we can print the real address.
@@ -93,14 +107,28 @@ pub fn host(args: &Args) -> Result<()> {
             _ => std::thread::sleep(Duration::from_millis(20)),
         }
     }
+    if with_id {
+        let start = Instant::now();
+        while host.id().is_none() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        match (host.id(), host.identity()) {
+            (Some(id), Some(identity)) => {
+                let _ = crate::config::save_identity(&identity);
+                println!("ID {}", zremote_proto::signal::format_id(id));
+            }
+            _ => eprintln!("rendezvous server not reachable yet; retrying in the background"),
+        }
+    }
     host.join();
     Ok(())
 }
 
 pub fn connect(args: &Args) -> Result<()> {
-    let addr = resolve(
+    let target = target(
         args.positional()
-            .context("usage: zremote connect ADDR --pin PIN")?,
+            .context("usage: zremote connect ID|ADDR --pin PIN [--server S]")?,
+        args.value("--server"),
     )?;
     let pin = args.value("--pin").context("--pin is required")?.to_owned();
     let seconds: u64 = args
@@ -115,7 +143,7 @@ pub fn connect(args: &Args) -> Result<()> {
 
     let session = Session::connect(
         ClientConfig {
-            addr,
+            target,
             pin,
             name: zremote_net::local_name(),
         },
@@ -202,7 +230,13 @@ pub fn connect(args: &Args) -> Result<()> {
         );
     }
     session.disconnect();
-    std::thread::sleep(Duration::from_millis(300));
+    // Let the host see the Bye before the process exits (else it waits for the idle timeout).
+    let start = Instant::now();
+    while !matches!(session.state(), SessionState::Closed { .. })
+        && start.elapsed() < Duration::from_secs(2)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     Ok(())
 }
 

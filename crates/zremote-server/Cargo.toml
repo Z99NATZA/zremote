@@ -1,0 +1,27 @@
+[package]
+name = "zremote-server"
+description = "Rendezvous server: host IDs, hole punching, blind UDP relay."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "zremote-server"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+quinn.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zremote-net.workspace = true
+zremote-proto.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

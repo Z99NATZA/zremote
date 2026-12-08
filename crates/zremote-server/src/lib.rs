@@ -1,0 +1,279 @@
+//! Rendezvous server. It knows which host has which ID and introduces clients; it never sees
+//! session content (peers run TLS + PIN PAKE end to end, relay traffic is forwarded blindly).
+//!
+//! - QUIC signaling (`ToServer` / `FromServer`).
+//! - One UDP socket for rendezvous (`Punch` → `Peer`) and relay (`RelayBind`, then any
+//!   non-rendezvous packet from a bound address is forwarded to its partner).
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use zremote_net::{Connection, FramedRecv, FramedSend, NetError};
+use zremote_proto::signal::{self, FromServer, Role, SessionId, ToServer, Udp};
+
+const SESSION_TTL: Duration = Duration::from_secs(60);
+const RELAY_IDLE: Duration = Duration::from_secs(60);
+/// Connect requests per client IP per minute (stops ID scanning).
+const CONNECTS_PER_MINUTE: usize = 20;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub signal: SocketAddr,
+    pub relay: SocketAddr,
+}
+
+pub struct Running {
+    pub signal: SocketAddr,
+    pub relay: SocketAddr,
+    pub task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct State {
+    hosts: HashMap<u64, HostEntry>,
+    sessions: HashMap<SessionId, Session>,
+    relay: HashMap<SocketAddr, (SocketAddr, Instant)>,
+    connects: HashMap<IpAddr, Vec<Instant>>,
+}
+
+struct HostEntry {
+    secret_hash: [u8; 32],
+    tx: mpsc::UnboundedSender<FromServer>,
+}
+
+struct Session {
+    created: Instant,
+    host: Option<SocketAddr>,
+    client: Option<SocketAddr>,
+    relay_host: Option<SocketAddr>,
+    relay_client: Option<SocketAddr>,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn lock(s: &Shared) -> std::sync::MutexGuard<'_, State> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Bind and run in the background (ports may be 0 in tests).
+pub async fn start(cfg: Config) -> anyhow::Result<Running> {
+    let endpoint =
+        quinn::Endpoint::server(zremote_net::rendezvous::server_quic_config()?, cfg.signal)?;
+    let udp = Arc::new(UdpSocket::bind(cfg.relay).await?);
+    let (signal, relay) = (endpoint.local_addr()?, udp.local_addr()?);
+    let state: Shared = Arc::default();
+    tracing::info!(%signal, %relay, "rendezvous server listening");
+
+    let task = tokio::spawn(async move {
+        let s = state.clone();
+        let accept = async move {
+            while let Some(inc) = endpoint.accept().await {
+                let s = s.clone();
+                tokio::spawn(async move {
+                    if let Ok(conn) = inc.await
+                        && let Err(e) = serve_signal(conn, s).await
+                    {
+                        tracing::debug!("signal connection: {e}");
+                    }
+                });
+            }
+        };
+        let udp_loop = serve_udp(udp, state.clone());
+        let gc = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                collect_garbage(&state);
+            }
+        };
+        tokio::join!(accept, udp_loop, gc);
+    });
+    Ok(Running {
+        signal,
+        relay,
+        task,
+    })
+}
+
+async fn serve_signal(conn: Connection, state: Shared) -> Result<(), NetError> {
+    let peer_ip = conn.remote_address().ip();
+    let (s, r) = conn.accept_bi().await?;
+    let (mut tx, mut rx) = (
+        FramedSend::<FromServer>::new(s),
+        FramedRecv::<ToServer>::new(r),
+    );
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<FromServer>();
+    let mut registered: Option<u64> = None;
+
+    let result = loop {
+        tokio::select! {
+            msg = rx.recv() => {
+                let msg = match msg { Ok(m) => m, Err(e) => break Err(e) };
+                let reply = handle(&state, msg, peer_ip, &out_tx, &mut registered);
+                if let Some(r) = reply && let Err(e) = tx.send(&r).await { break Err(e) }
+            }
+            Some(push) = out_rx.recv() => {
+                if let Err(e) = tx.send(&push).await { break Err(e) }
+            }
+        }
+    };
+    if let Some(id) = registered {
+        let mut st = lock(&state);
+        if st
+            .hosts
+            .get(&id)
+            .is_some_and(|h| h.tx.same_channel(&out_tx))
+        {
+            st.hosts.remove(&id);
+            tracing::info!(id, "host offline");
+        }
+    }
+    match result {
+        Err(NetError::Closed | NetError::Connection(_)) => Ok(()),
+        r => r,
+    }
+}
+
+fn handle(
+    state: &Shared,
+    msg: ToServer,
+    peer_ip: IpAddr,
+    out_tx: &mpsc::UnboundedSender<FromServer>,
+    registered: &mut Option<u64>,
+) -> Option<FromServer> {
+    let mut st = lock(state);
+    match msg {
+        ToServer::Register { id, secret } => {
+            let hash = zremote_net::rendezvous::secret_hash(&secret);
+            let taken = st
+                .hosts
+                .get(&id)
+                .is_some_and(|h| h.secret_hash != hash && !h.tx.is_closed());
+            if taken || !(100_000_000..1_000_000_000).contains(&id) {
+                return Some(FromServer::IdTaken);
+            }
+            st.hosts.insert(
+                id,
+                HostEntry {
+                    secret_hash: hash,
+                    tx: out_tx.clone(),
+                },
+            );
+            *registered = Some(id);
+            tracing::info!(id, "host online");
+            Some(FromServer::Registered { id })
+        }
+        ToServer::Connect { id, session } => {
+            let now = Instant::now();
+            let recent = st.connects.entry(peer_ip).or_default();
+            recent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+            if recent.len() >= CONNECTS_PER_MINUTE {
+                return Some(FromServer::SlowDown { retry_after_s: 60 });
+            }
+            recent.push(now);
+            let Some(host) = st.hosts.get(&id) else {
+                return Some(FromServer::Offline);
+            };
+            if host.tx.send(FromServer::Incoming { session }).is_err() {
+                return Some(FromServer::Offline);
+            }
+            st.sessions.insert(
+                session,
+                Session {
+                    created: now,
+                    host: None,
+                    client: None,
+                    relay_host: None,
+                    relay_client: None,
+                },
+            );
+            Some(FromServer::Introduced)
+        }
+    }
+}
+
+async fn serve_udp(sock: Arc<UdpSocket>, state: Shared) {
+    let mut buf = vec![0u8; 65_536];
+    loop {
+        let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+            continue;
+        };
+        let packet = &buf[..n];
+        let replies = match signal::decode_udp(packet) {
+            Some(msg) => rendezvous(&state, msg, from),
+            None => {
+                // Relay: forward blindly to the bound partner.
+                let to = {
+                    let mut st = lock(&state);
+                    st.relay.get_mut(&from).map(|(to, last)| {
+                        *last = Instant::now();
+                        *to
+                    })
+                };
+                if let Some(to) = to {
+                    let _ = sock.send_to(packet, to).await;
+                }
+                continue;
+            }
+        };
+        for (to, msg) in replies {
+            let _ = sock.send_to(&signal::encode_udp(&msg), to).await;
+        }
+    }
+}
+
+fn rendezvous(state: &Shared, msg: Udp, from: SocketAddr) -> Vec<(SocketAddr, Udp)> {
+    let mut st = lock(state);
+    match msg {
+        Udp::Punch { session, role } => {
+            let Some(s) = st.sessions.get_mut(&session) else {
+                return vec![];
+            };
+            match role {
+                Role::Host => s.host = Some(from),
+                Role::Client => s.client = Some(from),
+            }
+            match (s.host, s.client) {
+                (Some(h), Some(c)) => vec![
+                    (h, Udp::Peer { addr: c.into() }),
+                    (c, Udp::Peer { addr: h.into() }),
+                ],
+                _ => vec![],
+            }
+        }
+        Udp::RelayBind { session, role } => {
+            let Some(s) = st.sessions.get_mut(&session) else {
+                return vec![];
+            };
+            match role {
+                Role::Host => s.relay_host = Some(from),
+                Role::Client => s.relay_client = Some(from),
+            }
+            let (Some(h), Some(c)) = (s.relay_host, s.relay_client) else {
+                return vec![];
+            };
+            let now = Instant::now();
+            st.relay.insert(h, (c, now));
+            st.relay.insert(c, (h, now));
+            vec![(h, Udp::RelayReady), (c, Udp::RelayReady)]
+        }
+        Udp::Probe | Udp::Peer { .. } | Udp::RelayReady => vec![],
+    }
+}
+
+fn collect_garbage(state: &Shared) {
+    let now = Instant::now();
+    let mut st = lock(state);
+    st.sessions
+        .retain(|_, s| now.duration_since(s.created) < SESSION_TTL);
+    st.relay
+        .retain(|_, (_, last)| now.duration_since(*last) < RELAY_IDLE);
+    st.connects.retain(|_, v| {
+        v.iter()
+            .any(|t| now.duration_since(*t) < Duration::from_secs(60))
+    });
+    st.hosts.retain(|_, h| !h.tx.is_closed());
+}
