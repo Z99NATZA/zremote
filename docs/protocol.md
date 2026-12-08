@@ -1,0 +1,97 @@
+# Protocol
+
+## สรุป
+
+- 1 session = 1 QUIC connection (ALPN `zremote/1`) แยก 3 channel: **Control**, **Input**, **Video**
+- ทุก message: `[len: u32 LE][body]`, body เป็น [postcard](https://docs.rs/postcard)
+- Key ส่งเป็น **ตำแหน่งปุ่ม** (USB HID usage) — layout ภาษาเป็นของ host
+- Mouse ส่งเป็น **สัดส่วนของจอ** (`u16` 0–65535) — จอสองฝั่งขนาดต่างกันได้
+- เวลาเป็น µs ของ monotonic clock ฝั่ง host
+
+---
+
+## รายละเอียด
+
+### Version
+
+- `PROTOCOL_VERSION = 1` (`zremote-proto`)
+- เปลี่ยน wire format แบบไม่ compatible → bump version และ ALPN (`zremote/N`) — peer ต่าง version จะ fail ตั้งแต่ handshake
+- default port: `21118`
+
+### Channel
+
+| Channel | ลักษณะ | เนื้อหา |
+|---|---|---|
+| Control | reliable, ordered | `Hello`, `AuthStep`, `AuthResult`, `SessionStart`, `RequestKeyframe`, `Ping`/`Pong`, `Bye` |
+| Input | reliable, ordered, priority สูงสุด | `InputEvent` |
+| Video | ทนการสูญหาย | `VideoHeader` + H.264 — เฟรมหายให้ client ส่ง `RequestKeyframe` แทนการรอ resend |
+
+### Framing
+
+```
+control / input:  [len: u32 LE][postcard(msg)]
+video:            [len: u32 LE][header_len: u16 LE][postcard(VideoHeader)][H.264 Annex B]
+```
+
+- payload ของ video copy ตรงๆ ไม่ผ่าน serde
+- ขนาดสูงสุด: control/input 64 KB, video 16 MB — เกินถือว่าผิดปกติ ปิด connection
+
+### ลำดับ session
+
+```
+client                         host
+  │── Hello ──────────────────→ │
+  │ ←────────────────── Hello ──│
+  │ ←──── AuthStep (PAKE) ────→ │   หลายรอบ
+  │ ←─────────────── AuthResult │
+  │ ←───────────── SessionStart │
+  │ ←═══════════════ Video ═════│
+  │ ════ Input ═══════════════→ │
+  │── Ping ───────────────────→ │   ทุก 1 s
+  │ ←─────────────────── Pong ──│
+```
+
+### Authentication (ออกแบบ Phase 1)
+
+- รหัสผ่าน/PIN ใช้ **PAKE** (เช่น SPAKE2) ผ่าน `AuthStep(Vec<u8>)` — รหัสผ่านไม่ถูกส่งบน network และกัน MITM ได้แม้ cert เป็น self-signed
+- ผูกผล PAKE เข้ากับ TLS session (channel binding)
+- ใส่ผิดเกินกำหนด → `AuthError::RateLimited { retry_after_s }`
+
+### InputEvent
+
+| Event | ข้อมูล |
+|---|---|
+| `MouseMove(NormPos)` | ตำแหน่งแบบสัดส่วน |
+| `MouseButton { button, pressed }` | Left / Right / Middle / Back / Forward |
+| `Wheel { dx, dy }` | หน่วย 1/120 notch (`WHEEL_DELTA`), `dy > 0` = เลื่อนขึ้น, `dx > 0` = ขวา |
+| `Key { code, pressed }` | `KeyCode` = HID usage |
+| `ReleaseAll` | client เสีย focus → host ปล่อยทุกปุ่มที่ค้าง |
+
+host กรองทุก event ผ่าน `Held` (`zremote-input`):
+- release ของปุ่มที่ไม่ได้กด → ทิ้ง
+- `ReleaseAll` / disconnect → ปล่อยทุกปุ่ม โดยปล่อย modifier **ทีหลังสุด**
+
+### NormPos
+
+```
+x = round(px / (width - 1) * 65535)      client: pixel → norm
+px = round(x * (width - 1) / 65535)      host:   norm → pixel
+```
+
+ทุก pixel ที่ความกว้างถึง 3840 round-trip ได้ตรง (มี test)
+
+### KeyCode
+
+`KeyCode(u16)` = USB HID Keyboard/Keypad page (0x07) เช่น `A = 0x04`, `ENTER = 0x28`, `CONTROL_LEFT = 0xE0`
+
+- เป็น newtype ไม่ใช่ enum → code ที่ไม่รู้จักยังส่งผ่านได้ host รุ่นเก่าแค่ ignore
+- host map เป็น scancode ของตัวเอง (Windows scan code / evdev) แล้ว OS ใช้ layout ของ host แปลงเป็นตัวอักษร
+- `Win` = `META_LEFT` = Super บน Linux
+- `Ctrl+Alt+Del` ส่งไป Windows ไม่ได้ (ต้องใช้ Service — นอก scope)
+
+### Clock
+
+- `VideoHeader.capture_us` / `encoded_us` = host monotonic µs
+- client ประมาณ offset จาก `Ping { client_us }` / `Pong { client_us, host_us }`:
+  `offset ≈ host_us - (client_send + client_recv) / 2`
+- ใช้คำนวณ latency แต่ละขั้นใน perf report

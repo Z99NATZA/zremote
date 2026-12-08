@@ -1,0 +1,18 @@
+[package]
+name = "zremote-host"
+description = "Controlled side: capture -> encode -> send, receive input -> inject."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zremote-capture.workspace = true
+zremote-codec.workspace = true
+zremote-input.workspace = true
+zremote-net.workspace = true
+zremote-proto.workspace = true
+
+[lints]
+workspace = true

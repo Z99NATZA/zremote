@@ -1,0 +1,16 @@
+[package]
+name = "zremote-proto"
+description = "Wire protocol and shared types. No OS-specific code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# internal
+zremote-proto = { path = "crates/zremote-proto" }
+zremote-codec = { path = "crates/zremote-codec" }
+zremote-net = { path = "crates/zremote-net" }
+zremote-capture = { path = "crates/zremote-capture" }
+zremote-input = { path = "crates/zremote-input" }
+zremote-host = { path = "crates/zremote-host" }
+zremote-client = { path = "crates/zremote-client" }
+
+# external
+anyhow = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "std"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+
+# dev: our code stays debuggable, dependencies are optimized so video stays smooth.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
+
+# dist: what we ship. Slow to build, smallest + fastest binary.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
