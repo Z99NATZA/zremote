@@ -52,7 +52,8 @@ pub struct StreamInfo {
 }
 
 pub struct Portal {
-    rt: tokio::runtime::Runtime,
+    /// Option only so Drop can shut it down without blocking (it may run in async context).
+    rt: Option<tokio::runtime::Runtime>,
     rd: RemoteDesktop,
     sc: Screencast,
     session: Session<RemoteDesktop>,
@@ -140,7 +141,7 @@ impl Portal {
         }
         tracing::info!(?stream, "portal session started");
         Ok(Self {
-            rt,
+            rt: Some(rt),
             rd,
             sc,
             session,
@@ -152,7 +153,7 @@ impl Portal {
     /// capturer is re-opened (e.g. resolution change): each fd is consumed by one connection.
     pub fn open_pipewire(&self) -> Result<OwnedFd, PortalError> {
         let (sc, session) = (&self.sc, &self.session);
-        run(&self.rt, async move {
+        run(self.rt(), async move {
             sc.open_pipe_wire_remote(session, Default::default())
                 .await
                 .map_err(PortalError::from)
@@ -206,17 +207,27 @@ impl Portal {
         &self,
         fut: impl Future<Output = Result<(), ashpd::Error>>,
     ) -> Result<(), PortalError> {
-        let _guard = self.rt.enter();
+        let _guard = self.rt().enter();
         futures_block_on(fut).map_err(Into::into)
+    }
+}
+
+impl Portal {
+    fn rt(&self) -> &tokio::runtime::Runtime {
+        self.rt.as_ref().expect("runtime lives until drop")
     }
 }
 
 impl Drop for Portal {
     fn drop(&mut self) {
         let session = &self.session;
-        let _ = run(&self.rt, async {
+        let _ = run(self.rt(), async {
             session.close().await.map_err(PortalError::from)
         });
+        // Dropping a Runtime inside another runtime's async context panics; this does not.
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
     }
 }
 

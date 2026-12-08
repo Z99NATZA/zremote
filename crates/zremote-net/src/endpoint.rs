@@ -10,7 +10,7 @@ use crate::{NetError, tls};
 fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
     t.keep_alive_interval(Some(Duration::from_secs(1)));
-    t.max_idle_timeout(Some(IdleTimeout::from(quinn::VarInt::from_u32(10_000))));
+    t.max_idle_timeout(Some(IdleTimeout::from(quinn::VarInt::from_u32(5_000))));
     // BBR copes with lossy/jittery links better than loss-based Cubic.
     t.congestion_controller_factory(Arc::new(BbrConfig::default()));
     // One keyframe can be ~1 MB; let a full frame be in flight without stalling the stream.

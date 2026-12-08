@@ -91,3 +91,38 @@ async fn unknown_id_is_offline() {
     };
     assert!(err.to_string().contains("ไม่ออนไลน์"), "{err}");
 }
+
+/// While a host is offline its ID stays reserved: another secret cannot take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_id_cannot_be_hijacked() {
+    use zremote_net::{FramedRecv, FramedSend, client_endpoint, connect};
+    use zremote_proto::signal::{FromServer, ToServer};
+
+    let server = start_server().await;
+    let register = |secret: [u8; 32]| async move {
+        let ep = client_endpoint().unwrap();
+        let conn = connect(&ep, server.signal).await.unwrap();
+        let (s, r) = conn.open_bi().await.unwrap();
+        let (mut tx, mut rx) = (
+            FramedSend::<ToServer>::new(s),
+            FramedRecv::<FromServer>::new(r),
+        );
+        tx.send(&ToServer::Register {
+            id: 555_555_555,
+            secret,
+        })
+        .await
+        .unwrap();
+        let reply = rx.recv().await.unwrap();
+        (reply, ep, conn)
+    };
+    let (first, _ep, owner) = register([1; 32]).await;
+    assert_eq!(first, FromServer::Registered { id: 555_555_555 });
+    owner.close(0u32.into(), b"going offline");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let (attacker, ..) = register([2; 32]).await;
+    assert_eq!(attacker, FromServer::IdTaken);
+    let (back, ..) = register([1; 32]).await;
+    assert_eq!(back, FromServer::Registered { id: 555_555_555 });
+}

@@ -25,12 +25,21 @@ struct Pipeline {
     sent: AtomicU64,
     acked: AtomicU64,
     inflight_limit: AtomicU64,
+    rtt_ms: AtomicU64,
     /// Current screen size, packed `w << 32 | h`, for the injector.
     size: AtomicU64,
     /// Capture → encoder (newest frame only).
     frames: Latest<RawFrame>,
     /// Encoder → capture: a used frame whose buffer the capturer can reuse.
     recycled: Latest<RawFrame>,
+}
+
+struct StopOnDrop(Arc<Pipeline>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 fn pack(w: u32, h: u32) -> u64 {
@@ -70,10 +79,14 @@ pub async fn run(conn: Connection, auth: Authenticated, fps: u32) -> Result<(), 
         sent: AtomicU64::new(0),
         acked: AtomicU64::new(0),
         inflight_limit: AtomicU64::new(MIN_INFLIGHT),
+        rtt_ms: AtomicU64::new(50),
         size: AtomicU64::new(pack(w, h)),
         frames: Latest::new(),
         recycled: Latest::new(),
     });
+    // However this future ends (error, kick, host stopped → dropped mid-await), the pipeline
+    // threads must stop and release the screen / portal session.
+    let _stop = StopOnDrop(pipe.clone());
     let (video_tx, mut video_rx) = tmpsc::channel::<EncodedFrame>(VIDEO_QUEUE);
     let (input_tx, input_rx) = mpsc::channel::<InputEvent>();
 
@@ -139,6 +152,7 @@ pub async fn run(conn: Connection, auth: Authenticated, fps: u32) -> Result<(), 
                     // Cover one round trip at the target frame rate, plus slack.
                     let frame_ms = 1000 / u64::from(fps.max(1));
                     let rtt_ms = conn.rtt().as_millis() as u64;
+                    pipe.rtt_ms.store(rtt_ms, Ordering::Relaxed);
                     let limit = (rtt_ms.div_ceil(frame_ms.max(1)) + MIN_INFLIGHT)
                         .clamp(MIN_INFLIGHT, MAX_INFLIGHT);
                     pipe.inflight_limit.store(limit, Ordering::Relaxed);
@@ -234,6 +248,7 @@ fn reopen(backend: Backend, p: &Pipeline) -> Option<Box<dyn Capturer>> {
 fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
     let mut encoder: Option<Box<dyn zremote_codec::VideoEncoder>> = None;
     let mut enc_size = (0, 0);
+
     while !p.stop.load(Ordering::Relaxed) {
         // Backpressure: wait for network room *before* taking a frame, so we always
         // encode the newest screen and never drop the final state.

@@ -109,9 +109,11 @@ pub async fn client_handshake(
         let (state, msg) = spake(pin);
         send.send(&Control::AuthStep(msg)).await?;
         let theirs = expect_step(&mut recv).await?;
-        // A malformed SPAKE message is as good as a wrong PIN: send a junk MAC and let the
-        // host reject it, so both sides see the same outcome.
-        let key = state.finish(&theirs).unwrap_or_default();
+        // A malformed SPAKE message means the peer is not a real host. Never continue with an
+        // empty key: anyone can compute HMAC("", …) and would pass the host check below.
+        let key = state
+            .finish(&theirs)
+            .map_err(|_| NetError::HostNotAuthentic)?;
         let exp = exporter(conn)?;
 
         let mac_c = mac(&key, b"client", &exp).finalize().into_bytes().to_vec();

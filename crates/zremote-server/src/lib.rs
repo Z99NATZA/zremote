@@ -16,6 +16,10 @@ use zremote_net::{Connection, FramedRecv, FramedSend, NetError};
 use zremote_proto::signal::{self, FromServer, Role, SessionId, ToServer, Udp};
 
 const SESSION_TTL: Duration = Duration::from_secs(60);
+/// An offline host's ID stays reserved for its secret this long (no hijack during reconnects).
+const ID_RESERVATION: Duration = Duration::from_secs(24 * 3600);
+/// Register requests per IP per minute.
+const REGISTERS_PER_MINUTE: usize = 10;
 const RELAY_IDLE: Duration = Duration::from_secs(60);
 /// Connect requests per client IP per minute (stops ID scanning).
 const CONNECTS_PER_MINUTE: usize = 20;
@@ -38,11 +42,36 @@ struct State {
     sessions: HashMap<SessionId, Session>,
     relay: HashMap<SocketAddr, (SocketAddr, Instant)>,
     connects: HashMap<IpAddr, Vec<Instant>>,
+    registers: HashMap<IpAddr, Vec<Instant>>,
 }
 
 struct HostEntry {
     secret_hash: [u8; 32],
     tx: mpsc::UnboundedSender<FromServer>,
+    /// Set when the host disconnects; the ID stays reserved until ID_RESERVATION passes.
+    offline_since: Option<Instant>,
+}
+
+impl HostEntry {
+    fn online(&self) -> bool {
+        self.offline_since.is_none() && !self.tx.is_closed()
+    }
+}
+
+/// Sliding one-minute window rate limit.
+fn over_limit(
+    map: &mut HashMap<IpAddr, Vec<Instant>>,
+    ip: IpAddr,
+    max: usize,
+    now: Instant,
+) -> bool {
+    let recent = map.entry(ip).or_default();
+    recent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+    if recent.len() >= max {
+        return true;
+    }
+    recent.push(now);
+    false
 }
 
 struct Session {
@@ -122,13 +151,11 @@ async fn serve_signal(conn: Connection, state: Shared) -> Result<(), NetError> {
     };
     if let Some(id) = registered {
         let mut st = lock(&state);
-        if st
-            .hosts
-            .get(&id)
-            .is_some_and(|h| h.tx.same_channel(&out_tx))
+        if let Some(h) = st.hosts.get_mut(&id)
+            && h.tx.same_channel(&out_tx)
         {
-            st.hosts.remove(&id);
-            tracing::info!(id, "host offline");
+            h.offline_since = Some(Instant::now());
+            tracing::info!(id, "host offline (ID reserved)");
         }
     }
     match result {
@@ -145,21 +172,34 @@ fn handle(
     registered: &mut Option<u64>,
 ) -> Option<FromServer> {
     let mut st = lock(state);
+    let now = Instant::now();
     match msg {
         ToServer::Register { id, secret } => {
+            if over_limit(&mut st.registers, peer_ip, REGISTERS_PER_MINUTE, now) {
+                return Some(FromServer::SlowDown { retry_after_s: 60 });
+            }
             let hash = zremote_net::rendezvous::secret_hash(&secret);
-            let taken = st
-                .hosts
-                .get(&id)
-                .is_some_and(|h| h.secret_hash != hash && !h.tx.is_closed());
+            // Reserved for another secret, whether that host is online or not.
+            let taken = st.hosts.get(&id).is_some_and(|h| h.secret_hash != hash);
             if taken || !(100_000_000..1_000_000_000).contains(&id) {
                 return Some(FromServer::IdTaken);
+            }
+            // One ID per connection: registering a new ID releases the previous one.
+            if let Some(old) = registered.take()
+                && old != id
+                && st
+                    .hosts
+                    .get(&old)
+                    .is_some_and(|h| h.tx.same_channel(out_tx))
+            {
+                st.hosts.remove(&old);
             }
             st.hosts.insert(
                 id,
                 HostEntry {
                     secret_hash: hash,
                     tx: out_tx.clone(),
+                    offline_since: None,
                 },
             );
             *registered = Some(id);
@@ -167,14 +207,10 @@ fn handle(
             Some(FromServer::Registered { id })
         }
         ToServer::Connect { id, session } => {
-            let now = Instant::now();
-            let recent = st.connects.entry(peer_ip).or_default();
-            recent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
-            if recent.len() >= CONNECTS_PER_MINUTE {
+            if over_limit(&mut st.connects, peer_ip, CONNECTS_PER_MINUTE, now) {
                 return Some(FromServer::SlowDown { retry_after_s: 60 });
             }
-            recent.push(now);
-            let Some(host) = st.hosts.get(&id) else {
+            let Some(host) = st.hosts.get(&id).filter(|h| h.online()) else {
                 return Some(FromServer::Offline);
             };
             if host.tx.send(FromServer::Incoming { session }).is_err() {
@@ -253,14 +289,14 @@ fn rendezvous(state: &Shared, msg: Udp, from: SocketAddr) -> Vec<(SocketAddr, Ud
                 Role::Client => s.relay_client = Some(from),
             }
             let (Some(h), Some(c)) = (s.relay_host, s.relay_client) else {
-                return vec![];
+                return vec![(from, Udp::RelayBound)];
             };
             let now = Instant::now();
             st.relay.insert(h, (c, now));
             st.relay.insert(c, (h, now));
             vec![(h, Udp::RelayReady), (c, Udp::RelayReady)]
         }
-        Udp::Probe | Udp::Peer { .. } | Udp::RelayReady => vec![],
+        Udp::Probe | Udp::Peer { .. } | Udp::RelayReady | Udp::RelayBound => vec![],
     }
 }
 
@@ -271,9 +307,19 @@ fn collect_garbage(state: &Shared) {
         .retain(|_, s| now.duration_since(s.created) < SESSION_TTL);
     st.relay
         .retain(|_, (_, last)| now.duration_since(*last) < RELAY_IDLE);
-    st.connects.retain(|_, v| {
-        v.iter()
-            .any(|t| now.duration_since(*t) < Duration::from_secs(60))
+    let st = &mut *st;
+    for limits in [&mut st.connects, &mut st.registers] {
+        limits.retain(|_, v| {
+            v.iter()
+                .any(|t| now.duration_since(*t) < Duration::from_secs(60))
+        });
+    }
+    // Offline IDs stay reserved for their owner for a while, then are freed.
+    st.hosts.retain(|_, h| {
+        if h.tx.is_closed() && h.offline_since.is_none() {
+            h.offline_since = Some(now);
+        }
+        h.offline_since
+            .is_none_or(|t| now.duration_since(t) < ID_RESERVATION)
     });
-    st.hosts.retain(|_, h| !h.tx.is_closed());
 }

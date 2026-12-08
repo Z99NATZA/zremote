@@ -295,6 +295,9 @@ pub fn run_netem(args: &[String]) -> Result<()> {
     }
     let only = arg(args, "--profile");
     let seconds = arg(args, "--seconds").unwrap_or("8");
+    let scene = arg(args, "--scene")
+        .map(|s| format!(" --scene {s}"))
+        .unwrap_or_default();
     let uid = String::from_utf8(Command::new("id").arg("-u").output()?.stdout)?;
     let gid = String::from_utf8(Command::new("id").arg("-g").output()?.stdout)?;
     let mut failed = Vec::new();
@@ -306,7 +309,7 @@ pub fn run_netem(args: &[String]) -> Result<()> {
         let script = format!(
             "tc qdisc add dev lo root netem {netem} && \
              setpriv --reuid={} --regid={} --clear-groups env HOME=/tmp \
-             ./target/debug/xtask perf --no-build --profile {name} --seconds {seconds}",
+             ./target/debug/xtask perf --no-build --profile {name} --seconds {seconds}{scene}",
             uid.trim(),
             gid.trim()
         );

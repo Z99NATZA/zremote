@@ -114,3 +114,48 @@ async fn wrong_pin_is_rejected_then_rate_limited() {
     );
     assert_eq!(host.await.unwrap(), vec![false; 5]);
 }
+
+/// A fake host that sends a malformed SPAKE message must not pass the client's host check.
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_spake_from_host_is_rejected() {
+    use hmac::{Hmac, Mac};
+    use zremote_net::{FramedRecv, FramedSend};
+    use zremote_proto::{Control, PROTOCOL_VERSION};
+
+    let server = server_endpoint(localhost()).unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(async move {
+        let conn = server.accept().await.unwrap().await.unwrap();
+        let (s, r) = conn.accept_bi().await.unwrap();
+        let (mut tx, mut rx) = (FramedSend::<Control>::new(s), FramedRecv::<Control>::new(r));
+        let _hello = rx.recv().await;
+        tx.send(&Control::Hello {
+            version: PROTOCOL_VERSION,
+            peer_name: "fake".into(),
+        })
+        .await
+        .unwrap();
+        let _spake = rx.recv().await;
+        tx.send(&Control::AuthStep(vec![])).await.unwrap(); // malformed
+        let _mac = rx.recv().await;
+        // Forge the host MAC with an empty key.
+        let mut exp = [0u8; 32];
+        conn.export_keying_material(&mut exp, b"EXPORTER-zremote-auth", b"")
+            .unwrap();
+        let mut m = <Hmac<sha2::Sha256>>::new_from_slice(b"").unwrap();
+        m.update(b"host");
+        m.update(&exp);
+        let _ = tx
+            .send(&Control::AuthStep(m.finalize().into_bytes().to_vec()))
+            .await;
+        let _ = tx.send(&Control::AuthResult(Ok(()))).await;
+        conn.closed().await;
+    });
+
+    let ep = client_endpoint().unwrap();
+    let conn = connect(&ep, addr).await.unwrap();
+    match client_handshake(&conn, "123456", "client").await {
+        Err(NetError::HostNotAuthentic) => {}
+        other => panic!("expected HostNotAuthentic, got {:?}", other.map(|_| ())),
+    }
+}

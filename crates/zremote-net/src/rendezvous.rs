@@ -322,22 +322,16 @@ async fn accept_one(
     }
 }
 
-/// Ask the server to relay this socket for `session`. `wait` = block until the other side
-/// has bound too (client side; the host binds first and does not need to wait).
+/// Ask the server to relay this socket for `session`, resending until the server confirms.
+/// `wait_for_peer` = also wait until the other side is bound (client side).
 async fn relay_bind(
     sock: &UdpSocket,
     server: SocketAddr,
     session: SessionId,
     role: Role,
-    wait: bool,
+    wait_for_peer: bool,
 ) -> Result<(), NetError> {
     let msg = signal::encode_udp(&Udp::RelayBind { session, role });
-    if !wait {
-        for _ in 0..3 {
-            sock.send_to(&msg, server).await?;
-        }
-        return Ok(());
-    }
     let mut buf = [0u8; 256];
     tokio::time::timeout(PUNCH_TIMEOUT, async {
         loop {
@@ -345,9 +339,13 @@ async fn relay_bind(
             if let Ok(Ok((n, from))) =
                 tokio::time::timeout(Duration::from_millis(200), sock.recv_from(&mut buf)).await
                 && from == server
-                && signal::decode_udp(&buf[..n]) == Some(Udp::RelayReady)
             {
-                return Ok::<_, NetError>(());
+                match signal::decode_udp(&buf[..n]) {
+                    Some(Udp::RelayReady) => return Ok::<_, NetError>(()),
+                    // Host binds first: the server's acknowledgement is enough.
+                    Some(Udp::RelayBound) if !wait_for_peer => return Ok(()),
+                    _ => {}
+                }
             }
         }
     })

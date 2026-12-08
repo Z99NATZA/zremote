@@ -63,7 +63,10 @@ struct Shared {
     stats: Stats,
     closing: AtomicBool,
     close_now: tokio::sync::Notify,
-    /// Newest video frame received; acknowledged to the host on the control stream.
+    /// A frame was dropped before decoding: skip until the next keyframe.
+    skip_to_key: AtomicBool,
+    /// Newest video frame consumed (decoded or skipped); acknowledged to the host. Acking
+    /// after decode makes a slow decoder slow the host down too, instead of queueing.
     received_seq: std::sync::atomic::AtomicU64,
     ack_now: tokio::sync::Notify,
     want_keyframe: AtomicBool,
@@ -86,6 +89,7 @@ impl Session {
             stats: Stats::default(),
             closing: AtomicBool::new(false),
             close_now: tokio::sync::Notify::new(),
+            skip_to_key: AtomicBool::new(false),
             received_seq: std::sync::atomic::AtomicU64::new(0),
             ack_now: tokio::sync::Notify::new(),
             want_keyframe: AtomicBool::new(false),
@@ -241,10 +245,17 @@ async fn run(
             let mut payload = used_rx.try_recv().unwrap_or_default();
             let header = rx.recv(&mut payload).await?;
             shared.stats.on_received(&header, payload.len());
-            shared.received_seq.store(header.seq, Ordering::SeqCst);
-            shared.ack_now.notify_one();
-            if enc_tx.send((header, payload)).is_err() {
-                return Ok::<_, NetError>(());
+            let seq = header.seq;
+            // Never block here: this future shares a thread with input and control.
+            match enc_tx.try_send((header, payload)) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(_)) => {
+                    // Decoder is behind: drop this frame; later P-frames need a keyframe.
+                    shared.skip_to_key.store(true, Ordering::SeqCst);
+                    shared.want_keyframe.store(true, Ordering::SeqCst);
+                    ack(&shared, seq);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => return Ok::<_, NetError>(()),
             }
         }
     };
@@ -313,13 +324,21 @@ async fn run(
         r = control => r,
     };
     conn.close(0u32.into(), b"bye");
-    endpoint.wait_idle().await;
+    // The video future only borrowed the sender: drop it so the decoder's recv() ends.
+    drop(enc_tx);
     let _ = decoder.join();
+    endpoint.wait_idle().await;
     match result {
         Err(NetError::Closed) => Ok(()),
         Err(NetError::Connection(quinn::ConnectionError::ApplicationClosed(_))) => Ok(()),
         r => r,
     }
+}
+
+/// Tell the control task to acknowledge everything up to `seq`.
+fn ack(shared: &Shared, seq: u64) {
+    shared.received_seq.fetch_max(seq, Ordering::SeqCst);
+    shared.ack_now.notify_one();
 }
 
 /// Only the last of consecutive mouse moves matters.
@@ -351,37 +370,59 @@ fn decode_loop(
     let mut yuv = codec::YuvFrame::default();
     let mut waiting_for_key = false;
     while let Ok((header, data)) = rx.recv() {
-        if waiting_for_key && !header.keyframe {
-            let _ = used.send(data);
-            continue;
-        }
-        let ok = decoder.decode(&data, &mut yuv);
-        let _ = used.send(data);
-        match ok {
-            Ok(true) => waiting_for_key = false,
-            Ok(false) => continue,
-            Err(e) => {
-                tracing::warn!("decode error, requesting keyframe: {e}");
-                waiting_for_key = true;
-                shared.want_keyframe.store(true, Ordering::SeqCst);
-                continue;
-            }
-        }
-        let mut rgba = shared.spare.try_take().unwrap_or_default();
-        if codec::color::i420_to_rgba(&yuv, &mut rgba).is_err() {
-            continue;
-        }
-        shared.stats.on_decoded(&header);
-        let frame = Frame {
-            width: yuv.width,
-            height: yuv.height,
-            rgba,
+        let seq = header.seq;
+        decode_one(
+            shared,
+            &mut *decoder,
+            &mut yuv,
+            &mut waiting_for_key,
             header,
-        };
-        if let Some(old) = shared.frame.put(frame) {
-            shared.spare.put(old.rgba); // UI skipped it: reuse
-        }
+            &data,
+        );
+        let _ = used.send(data);
+        // Ack after decoding, so a slow decoder slows the host instead of queueing frames.
+        ack(shared, seq);
         on_update();
+    }
+}
+
+fn decode_one(
+    shared: &Shared,
+    decoder: &mut dyn codec::VideoDecoder,
+    yuv: &mut codec::YuvFrame,
+    waiting_for_key: &mut bool,
+    header: VideoHeader,
+    data: &[u8],
+) {
+    if header.keyframe {
+        shared.skip_to_key.store(false, Ordering::SeqCst);
+    }
+    if (*waiting_for_key || shared.skip_to_key.load(Ordering::SeqCst)) && !header.keyframe {
+        return;
+    }
+    match decoder.decode(data, yuv) {
+        Ok(true) => *waiting_for_key = false,
+        Ok(false) => return,
+        Err(e) => {
+            tracing::warn!("decode error, requesting keyframe: {e}");
+            *waiting_for_key = true;
+            shared.want_keyframe.store(true, Ordering::SeqCst);
+            return;
+        }
+    }
+    let mut rgba = shared.spare.try_take().unwrap_or_default();
+    if codec::color::i420_to_rgba(yuv, &mut rgba).is_err() {
+        return;
+    }
+    shared.stats.on_decoded(&header);
+    let frame = Frame {
+        width: yuv.width,
+        height: yuv.height,
+        rgba,
+        header,
+    };
+    if let Some(old) = shared.frame.put(frame) {
+        shared.spare.put(old.rgba); // UI skipped it: reuse
     }
 }
 

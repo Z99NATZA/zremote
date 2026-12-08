@@ -12,7 +12,8 @@
 
 mod session;
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +22,11 @@ pub use zremote_capture as capture;
 pub use zremote_codec as codec;
 pub use zremote_input as input;
 use zremote_net::rendezvous::{Identity, ServerAddrs};
-use zremote_net::{AuthLimiter, Connection, NetError};
+use zremote_net::{AuthLimiter, Authenticated, Connection, NetError};
+
+/// Concurrent PIN handshakes allowed per remote IP / in total.
+const HANDSHAKES_PER_IP: usize = 2;
+const HANDSHAKES_TOTAL: usize = 16;
 
 #[derive(Clone, Debug)]
 pub struct HostConfig {
@@ -197,22 +202,65 @@ async fn serve(
         ));
     }
 
+    // PIN handshakes run concurrently (capped, per IP and overall), so a peer that connects
+    // and then stalls cannot hold up anyone else. Only authenticated peers reach the loop below.
+    let (authed_tx, mut authed_rx) = mpsc::channel::<(Connection, Authenticated)>(4);
+    {
+        let (pin, name) = (config.pin.clone(), config.name.clone());
+        let limiter = Arc::new(limiter);
+        let in_progress: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::default();
+        tokio::spawn(async move {
+            while let Some(conn) = conn_rx.recv().await {
+                let ip = conn.remote_address().ip();
+                {
+                    let mut map = in_progress.lock().unwrap_or_else(|e| e.into_inner());
+                    let total: usize = map.values().sum();
+                    let mine = map.entry(ip).or_default();
+                    if *mine >= HANDSHAKES_PER_IP || total >= HANDSHAKES_TOTAL {
+                        conn.close(3u32.into(), b"too many handshakes");
+                        continue;
+                    }
+                    *mine += 1;
+                }
+                let (pin, name, limiter) = (pin.clone(), name.clone(), limiter.clone());
+                let (authed_tx, in_progress) = (authed_tx.clone(), in_progress.clone());
+                tokio::spawn(async move {
+                    let peer = conn.remote_address();
+                    match zremote_net::host_handshake(&conn, &pin, &name, &limiter).await {
+                        Ok(auth) => {
+                            let _ = authed_tx.send((conn, auth)).await;
+                        }
+                        Err(e) => {
+                            tracing::warn!(%peer, "auth failed: {e}");
+                            conn.close(1u32.into(), b"auth failed");
+                        }
+                    }
+                    let mut map = in_progress.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(n) = map.get_mut(&ip) {
+                        *n -= 1;
+                        if *n == 0 {
+                            map.remove(&ip);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     loop {
-        let conn = tokio::select! {
-            c = conn_rx.recv() => c,
+        let next = tokio::select! {
+            c = authed_rx.recv() => c,
             _ = wait_flag(&shared.stop) => return Ok(()),
         };
-        let Some(conn) = conn else { return Ok(()) };
+        let Some((conn, auth)) = next else {
+            return Ok(());
+        };
+        // Hosting was switched off while this peer was still authenticating.
+        if shared.stop.load(Ordering::SeqCst) {
+            conn.close(0u32.into(), b"host stopped");
+            return Ok(());
+        }
         let peer_addr = conn.remote_address();
-        let auth =
-            match zremote_net::host_handshake(&conn, &config.pin, &config.name, &limiter).await {
-                Ok(a) => a,
-                Err(e) => {
-                    tracing::warn!(%peer_addr, "auth failed: {e}");
-                    conn.close(1u32.into(), b"auth failed");
-                    continue;
-                }
-            };
         tracing::info!(%peer_addr, peer = %auth.peer_name, "session started");
         notify(HostState::Connected {
             peer_name: auth.peer_name.clone(),
@@ -222,13 +270,14 @@ async fn serve(
 
         // One session at a time: others are turned away while this one runs.
         let busy = async {
-            while let Some(other) = conn_rx.recv().await {
+            while let Some((other, _)) = authed_rx.recv().await {
                 other.close(2u32.into(), b"busy");
             }
         };
         let result = tokio::select! {
             r = session::run(conn.clone(), auth, config.fps) => r,
             _ = wait_flag(&shared.kick) => Ok(()),
+            _ = wait_flag(&shared.stop) => Ok(()),
             _ = busy => Ok(()),
         };
         conn.close(0u32.into(), b"bye");

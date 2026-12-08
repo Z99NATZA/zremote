@@ -99,6 +99,8 @@ pub enum Udp {
     RelayBind { session: SessionId, role: Role },
     /// Server → peer: both sides are bound; send QUIC packets to the server now.
     RelayReady,
+    /// Server → peer: your RelayBind arrived (the other side may not be bound yet).
+    RelayBound,
 }
 
 /// Encode a rendezvous UDP packet.

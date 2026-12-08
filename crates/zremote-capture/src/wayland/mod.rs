@@ -285,7 +285,8 @@ unsafe fn copy_frame(cb: &CallbackData, buf: &SpaBuffer) -> Option<Pending> {
         return None;
     }
     // SAFETY: bounds checked against maxsize just above; MAP_BUFFERS mapped `data`.
-    let src = unsafe { std::slice::from_raw_parts((d.data as *const u8).add(offset), stride * h) };
+    let len = stride * (h - 1) + w * bpp; // the last row has no padding after it
+    let src = unsafe { std::slice::from_raw_parts((d.data as *const u8).add(offset), len) };
 
     let mut out = cb
         .shared
