@@ -22,9 +22,7 @@ pub fn open() -> Result<Box<dyn Capturer>, CaptureError> {
         zremote_portal::PortalError::Denied => CaptureError::PermissionDenied,
         other => err(other),
     })?;
-    let fd = portal
-        .take_pipewire_fd()
-        .ok_or_else(|| err("PipeWire fd already in use"))?;
+    let fd = portal.open_pipewire().map_err(err)?;
     let info = portal.stream;
     Ok(Box::new(PipeWireCapturer::new(
         Some(fd),

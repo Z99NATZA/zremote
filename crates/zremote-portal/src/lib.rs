@@ -54,9 +54,9 @@ pub struct StreamInfo {
 pub struct Portal {
     rt: tokio::runtime::Runtime,
     rd: RemoteDesktop,
+    sc: Screencast,
     session: Session<RemoteDesktop>,
     pub stream: StreamInfo,
-    pw_fd: Mutex<Option<OwnedFd>>,
 }
 
 static SHARED: Mutex<Weak<Portal>> = Mutex::new(Weak::new());
@@ -89,7 +89,7 @@ impl Portal {
             .map_err(|e| PortalError::Portal(e.to_string()))?;
         let token = token_path().and_then(|p| std::fs::read_to_string(p).ok());
 
-        let (rd, session, stream, fd, new_token) = run(&rt, async move {
+        let (rd, sc, session, stream, new_token) = run(&rt, async move {
             let rd = RemoteDesktop::new().await?;
             let sc = Screencast::new().await?;
             let session = rd.create_session(Default::default()).await?;
@@ -123,14 +123,11 @@ impl Portal {
                 width: w as u32,
                 height: h as u32,
             };
-            let fd = sc
-                .open_pipe_wire_remote(&session, Default::default())
-                .await?;
             Ok::<_, PortalError>((
                 rd,
+                sc,
                 session,
                 stream,
-                fd,
                 started.restore_token().map(str::to_owned),
             ))
         })?;
@@ -145,15 +142,21 @@ impl Portal {
         Ok(Self {
             rt,
             rd,
+            sc,
             session,
             stream,
-            pw_fd: Mutex::new(Some(fd)),
         })
     }
 
-    /// The PipeWire connection fd (can be taken once).
-    pub fn take_pipewire_fd(&self) -> Option<OwnedFd> {
-        self.pw_fd.lock().unwrap_or_else(|e| e.into_inner()).take()
+    /// A new PipeWire connection fd for this session's stream. Call again after the
+    /// capturer is re-opened (e.g. resolution change): each fd is consumed by one connection.
+    pub fn open_pipewire(&self) -> Result<OwnedFd, PortalError> {
+        let (sc, session) = (&self.sc, &self.session);
+        run(&self.rt, async move {
+            sc.open_pipe_wire_remote(session, Default::default())
+                .await
+                .map_err(PortalError::from)
+        })
     }
 
     /// Absolute pointer position in the stream's logical coordinates.
