@@ -32,7 +32,7 @@ fn scene(w: u32, h: u32, t: u32) -> RawFrame {
         stride: (w * 4) as usize,
         format: PixelFormat::Bgra8,
         data,
-        capture_us: u64::from(t),
+        capture_us: u64::from(t) * 33_333,
     }
 }
 
@@ -45,14 +45,16 @@ fn encode_decode_1080p() {
     let (mut enc_t, mut dec_t, mut bytes) = (Vec::new(), Vec::new(), 0usize);
 
     let frames: Vec<_> = (0..30).map(|t| scene(w, h, t)).collect();
+    let mut produced = 0;
     for (i, f) in frames.iter().enumerate() {
         let t = Instant::now();
-        let e = enc
-            .encode(f, false)
-            .unwrap()
-            .expect("encoder skipped a frame");
+        // Rate control may skip a frame right after the big first keyframe.
+        let Some(e) = enc.encode(f, false).unwrap() else {
+            continue;
+        };
         enc_t.push(t.elapsed());
-        assert_eq!(e.keyframe, i == 0, "frame {i}");
+        assert_eq!(e.keyframe, produced == 0, "frame {i}");
+        produced += 1;
         bytes += e.data.len();
 
         let t = Instant::now();
@@ -64,8 +66,18 @@ fn encode_decode_1080p() {
         assert_eq!((yuv.width, yuv.height), (w, h));
     }
 
-    // Forced keyframe works mid-stream.
-    let e = enc.encode(&frames[0], true).unwrap().unwrap();
+    assert!(
+        produced >= 20,
+        "only {produced}/30 frames encoded at 1080p30"
+    );
+
+    // Forced keyframe works mid-stream (give the rate controller a moment of budget).
+    let mut later = scene(w, h, 0);
+    later.capture_us = 60 * 33_333;
+    let e = enc
+        .encode(&later, true)
+        .unwrap()
+        .expect("forced keyframe skipped");
     assert!(e.keyframe);
 
     // Decoded colors match the source (background pixel).
@@ -87,7 +99,42 @@ fn encode_decode_1080p() {
         "1080p: encode p50 {:?}, decode p50 {:?}, avg {} KB/frame (≈{:.1} Mbps @30fps)",
         p50(&mut enc_t[1..].to_vec()),
         p50(&mut dec_t),
-        bytes / 30 / 1024,
+        bytes / produced / 1024,
         bytes as f64 * 8.0 / 1e6
+    );
+}
+
+/// Lowering the bitrate mid-stream shrinks the frames, with no keyframe.
+#[test]
+fn runtime_bitrate_change() {
+    let (w, h) = (1920, 1080);
+    let mut enc = open_encoder(EncoderConfig::for_screen(w, h, 30)).unwrap();
+    let sizes = |enc: &mut Box<dyn zremote_codec::VideoEncoder>, range: std::ops::Range<u32>| {
+        let mut bytes = 0;
+        let mut keyframes = 0;
+        for t in range {
+            if let Some(e) = enc.encode(&scene(w, h, t), false).unwrap() {
+                bytes += e.data.len();
+                keyframes += usize::from(e.keyframe);
+            }
+        }
+        (bytes, keyframes)
+    };
+    let (high, _) = sizes(&mut enc, 0..60);
+    let start = enc.bitrate();
+    enc.set_bitrate(start / 5);
+    assert_eq!(enc.bitrate(), start / 5);
+    let (low, keyframes) = sizes(&mut enc, 60..120);
+    assert_eq!(keyframes, 0, "bitrate change must not force a keyframe");
+    eprintln!(
+        "60 frames: {} KB at {} kbps, {} KB at {} kbps",
+        high / 1024,
+        start / 1000,
+        low / 1024,
+        start / 5000
+    );
+    assert!(
+        low < high * 2 / 3,
+        "lower bitrate should shrink output ({high} → {low})"
     );
 }

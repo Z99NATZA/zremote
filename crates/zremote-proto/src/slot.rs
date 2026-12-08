@@ -33,6 +33,17 @@ impl<T> Latest<T> {
         old
     }
 
+    /// Store `v` only if the slot is empty; otherwise hand it back (a newer value won).
+    pub fn put_if_empty(&self, v: T) -> Option<T> {
+        let mut slot = self.lock();
+        if slot.is_some() {
+            return Some(v);
+        }
+        *slot = Some(v);
+        self.ready.notify_one();
+        None
+    }
+
     pub fn try_take(&self) -> Option<T> {
         self.lock().take()
     }
@@ -65,6 +76,9 @@ mod tests {
         assert_eq!(s.put(2), Some(1));
         assert_eq!(s.try_take(), Some(2));
         assert_eq!(s.try_take(), None);
+        assert_eq!(s.put_if_empty(3), None);
+        assert_eq!(s.put_if_empty(4), Some(4), "newer value already there");
+        assert_eq!(s.try_take(), Some(3));
     }
 
     #[test]

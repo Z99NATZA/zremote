@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc as tmpsc;
 use zremote_capture::{Backend, CaptureError, Capturer};
+
+use crate::rate::RateController;
 use zremote_codec::{EncodedFrame, EncoderConfig};
 use zremote_input::{Held, InputInjector};
 use zremote_net::{Authenticated, Connection, FramedRecv, NetError, VideoSend};
@@ -26,6 +28,8 @@ struct Pipeline {
     acked: AtomicU64,
     inflight_limit: AtomicU64,
     rtt_ms: AtomicU64,
+    /// Lowest RTT seen this session: the path without any queue.
+    min_rtt_ms: AtomicU64,
     /// Current screen size, packed `w << 32 | h`, for the injector.
     size: AtomicU64,
     /// Capture → encoder (newest frame only).
@@ -80,6 +84,7 @@ pub async fn run(conn: Connection, auth: Authenticated, fps: u32) -> Result<(), 
         acked: AtomicU64::new(0),
         inflight_limit: AtomicU64::new(MIN_INFLIGHT),
         rtt_ms: AtomicU64::new(50),
+        min_rtt_ms: AtomicU64::new(conn.rtt().as_millis().max(1) as u64),
         size: AtomicU64::new(pack(w, h)),
         frames: Latest::new(),
         recycled: Latest::new(),
@@ -149,11 +154,17 @@ pub async fn run(conn: Connection, auth: Authenticated, fps: u32) -> Result<(), 
                 Control::RequestKeyframe => pipe.force_keyframe.store(true, Ordering::SeqCst),
                 Control::FrameAck { seq } => {
                     pipe.acked.fetch_max(seq, Ordering::SeqCst);
-                    // Cover one round trip at the target frame rate, plus slack.
+                    // Cover one *uncongested* round trip at the target frame rate, plus slack.
+                    // Using the current RTT would let a growing queue allow more frames in
+                    // flight, which grows the queue further.
                     let frame_ms = 1000 / u64::from(fps.max(1));
-                    let rtt_ms = conn.rtt().as_millis() as u64;
+                    let rtt_ms = conn.rtt().as_millis().max(1) as u64;
                     pipe.rtt_ms.store(rtt_ms, Ordering::Relaxed);
-                    let limit = (rtt_ms.div_ceil(frame_ms.max(1)) + MIN_INFLIGHT)
+                    let base = pipe
+                        .min_rtt_ms
+                        .fetch_min(rtt_ms, Ordering::Relaxed)
+                        .min(rtt_ms);
+                    let limit = (base.div_ceil(frame_ms.max(1)) + MIN_INFLIGHT)
                         .clamp(MIN_INFLIGHT, MAX_INFLIGHT);
                     pipe.inflight_limit.store(limit, Ordering::Relaxed);
                 }
@@ -246,9 +257,12 @@ fn reopen(backend: Backend, p: &Pipeline) -> Option<Box<dyn Capturer>> {
 }
 
 fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
+    let frame_interval = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
     let mut encoder: Option<Box<dyn zremote_codec::VideoEncoder>> = None;
+    let mut rate: Option<RateController> = None;
     let mut enc_size = (0, 0);
-
+    // After the encoder skips a frame (rate control), don't retry before the next frame slot.
+    let mut retry_at: Option<Instant> = None;
     while !p.stop.load(Ordering::Relaxed) {
         // Backpressure: wait for network room *before* taking a frame, so we always
         // encode the newest screen and never drop the final state.
@@ -256,10 +270,27 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
             .sent
             .load(Ordering::SeqCst)
             .saturating_sub(p.acked.load(Ordering::SeqCst));
-        if tx.capacity() == 0 || in_flight >= p.inflight_limit.load(Ordering::Relaxed) {
+        let gate_full = in_flight >= p.inflight_limit.load(Ordering::Relaxed);
+        if let Some(r) = rate.as_mut() {
+            let (rtt, base) = (
+                p.rtt_ms.load(Ordering::Relaxed),
+                p.min_rtt_ms.load(Ordering::Relaxed),
+            );
+            if let Some(bps) = r.tick(Instant::now(), rtt, base)
+                && let Some(enc) = encoder.as_mut()
+            {
+                enc.set_bitrate(bps);
+                tracing::debug!(kbps = bps / 1000, "bitrate");
+            }
+        }
+        if tx.capacity() == 0 || gate_full || retry_at.is_some_and(|t| Instant::now() < t) {
+            if gate_full && let Some(r) = rate.as_mut() {
+                r.record_blocked(Duration::from_millis(1));
+            }
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
+        retry_at = None;
         let Some(frame) = p.frames.take_timeout(Duration::from_millis(100)) else {
             continue;
         };
@@ -269,6 +300,7 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
                 Ok(e) => {
                     tracing::info!(encoder = e.name(), ?cfg, "encoder ready");
                     encoder = Some(e);
+                    rate = Some(RateController::new(cfg.bitrate_bps, Instant::now()));
                     enc_size = (frame.width, frame.height);
                 }
                 Err(e) => {
@@ -280,17 +312,29 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
         }
         let enc = encoder.as_mut().expect("set above");
         let key = p.force_keyframe.swap(false, Ordering::SeqCst);
-        let result = enc.encode(&frame, key);
-        p.recycled.put(frame);
-        match result {
+        match enc.encode(&frame, key) {
             Ok(Some(f)) => {
+                p.recycled.put(frame);
                 p.sent.fetch_add(1, Ordering::SeqCst);
                 if tx.blocking_send(f).is_err() {
                     return;
                 }
             }
-            Ok(None) => {}
-            Err(e) => tracing::warn!("encode: {e}"),
+            Ok(None) => {
+                // Skipped to stay within the bitrate: offer this frame again unless a newer
+                // one has arrived, so the last screen state is never lost.
+                if key {
+                    p.force_keyframe.store(true, Ordering::SeqCst);
+                }
+                if let Some(stale) = p.frames.put_if_empty(frame) {
+                    p.recycled.put(stale);
+                }
+                retry_at = Some(Instant::now() + frame_interval);
+            }
+            Err(e) => {
+                tracing::warn!("encode: {e}");
+                p.recycled.put(frame);
+            }
         }
     }
 }

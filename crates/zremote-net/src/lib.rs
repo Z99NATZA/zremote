@@ -6,6 +6,7 @@
 //! - Video: unidirectional host → client, opened after auth.
 
 mod auth;
+mod cc;
 mod endpoint;
 mod framed;
 mod limiter;

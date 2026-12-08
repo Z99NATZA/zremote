@@ -59,6 +59,8 @@ pub trait VideoEncoder: Send {
 
     /// Adaptive bitrate: called when network conditions change.
     fn set_bitrate(&mut self, bitrate_bps: u32);
+
+    fn bitrate(&self) -> u32;
 }
 
 /// Decoded picture as YUV 4:2:0 planes.

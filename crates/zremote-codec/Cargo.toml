@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 openh264.workspace = true
+openh264-sys2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 yuvutils-rs.workspace = true

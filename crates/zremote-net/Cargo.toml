@@ -11,6 +11,7 @@ publish.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 quinn.workspace = true
+quinn-proto.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 serde.workspace = true

@@ -10,6 +10,7 @@
 //!
 //! Must not depend on `zremote-client`.
 
+mod rate;
 mod session;
 
 use std::collections::HashMap;

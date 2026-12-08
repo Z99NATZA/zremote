@@ -3848,6 +3848,7 @@ name = "zremote-codec"
 version = "0.1.0"
 dependencies = [
  "openh264",
+ "openh264-sys2",
  "thiserror 2.0.21",
  "tracing",
  "yuvutils-rs",
@@ -3886,6 +3887,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "rustls",
  "serde",

@@ -1,12 +1,13 @@
 //! H.264 via OpenH264 (CPU), tuned for screen content and low latency.
 
-use openh264::OpenH264API;
 use openh264::decoder::Decoder;
 use openh264::encoder::{
     BitRate, Complexity, Encoder, EncoderConfig as OhConfig, FrameRate, FrameType,
     IntraFramePeriod, RateControlMode, UsageType, VuiConfig,
 };
 use openh264::formats::{YUVSlices, YUVSource};
+use openh264::{OpenH264API, Timestamp};
+use openh264_sys2::{ENCODER_OPTION_BITRATE, SBitrateInfo, SPATIAL_LAYER_ALL};
 use zremote_proto::RawFrame;
 
 use crate::color::bgra_to_i420;
@@ -21,7 +22,8 @@ pub struct OpenH264Encoder {
     config: EncoderConfig,
     yuv: YuvFrame,
     /// Bitrate change requested; applied by recreating the encoder before the next frame.
-    pending_bitrate: Option<u32>,
+    /// The encoder only accepts runtime options after its first frame.
+    started: bool,
 }
 
 fn build(config: &EncoderConfig) -> Result<Encoder, CodecError> {
@@ -30,7 +32,8 @@ fn build(config: &EncoderConfig) -> Result<Encoder, CodecError> {
         .rate_control_mode(RateControlMode::Bitrate)
         .bitrate(BitRate::from_bps(config.bitrate_bps))
         .max_frame_rate(FrameRate::from_hz(config.fps as f32))
-        // We drop frames ourselves *before* encoding; encoder-side skips just add jitter.
+        // No frame skipping: a skipped frame is a visible stutter. Rate control still lowers
+        // quality (QP) when the host lowers the bitrate at runtime; frames may overshoot a bit.
         .skip_frames(false)
         // No periodic keyframes (big bitrate spikes); the client asks when it needs one.
         .intra_frame_period(IntraFramePeriod::from_num_frames(0))
@@ -45,7 +48,7 @@ impl OpenH264Encoder {
             encoder: build(&config)?,
             config,
             yuv: YuvFrame::default(),
-            pending_bitrate: None,
+            started: false,
         })
     }
 }
@@ -60,10 +63,6 @@ impl VideoEncoder for OpenH264Encoder {
         frame: &RawFrame,
         force_keyframe: bool,
     ) -> Result<Option<EncodedFrame>, CodecError> {
-        if let Some(bps) = self.pending_bitrate.take() {
-            self.config.bitrate_bps = bps;
-            self.encoder = build(&self.config)?; // new encoder starts with an IDR
-        }
         bgra_to_i420(frame, &mut self.yuv)?;
         if force_keyframe {
             self.encoder.force_intra_frame();
@@ -73,7 +72,10 @@ impl VideoEncoder for OpenH264Encoder {
             (self.yuv.width as usize, self.yuv.height as usize),
             (self.yuv.y_stride, self.yuv.uv_stride, self.yuv.uv_stride),
         );
-        let bs = self.encoder.encode(&src).map_err(err)?;
+        // Real timestamps: rate control budgets bits per elapsed time, not per call.
+        let ts = Timestamp::from_millis(frame.capture_us / 1000);
+        let bs = self.encoder.encode_at(&src, ts).map_err(err)?;
+        self.started = true;
         let frame_type = bs.frame_type();
         if matches!(frame_type, FrameType::Skip | FrameType::Invalid) {
             return Ok(None);
@@ -90,10 +92,43 @@ impl VideoEncoder for OpenH264Encoder {
         }))
     }
 
+    /// Takes effect on the next frame, without a keyframe. Cannot exceed the starting bitrate
+    /// (openh264 caps it at the configured maximum).
     fn set_bitrate(&mut self, bitrate_bps: u32) {
-        if bitrate_bps != self.config.bitrate_bps {
-            self.pending_bitrate = Some(bitrate_bps);
+        if bitrate_bps == self.config.bitrate_bps {
+            return;
         }
+        if !self.started {
+            // Nothing encoded yet: just start over with the new target.
+            let cfg = EncoderConfig {
+                bitrate_bps,
+                ..self.config
+            };
+            if let Ok(e) = build(&cfg) {
+                self.encoder = e;
+                self.config = cfg;
+            }
+            return;
+        }
+        let mut info = SBitrateInfo {
+            iLayer: SPATIAL_LAYER_ALL,
+            iBitrate: bitrate_bps.min(i32::MAX as u32) as i32,
+        };
+        // SAFETY: ENCODER_OPTION_BITRATE takes a pointer to SBitrateInfo, valid for the call.
+        let rc = unsafe {
+            self.encoder
+                .raw_api()
+                .set_option(ENCODER_OPTION_BITRATE, (&raw mut info).cast())
+        };
+        if rc == 0 {
+            self.config.bitrate_bps = bitrate_bps;
+        } else {
+            tracing::debug!(rc, "openh264 rejected bitrate {bitrate_bps}");
+        }
+    }
+
+    fn bitrate(&self) -> u32 {
+        self.config.bitrate_bps
     }
 }
 

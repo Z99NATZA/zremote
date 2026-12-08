@@ -62,6 +62,8 @@ impl Scene {
 pub const NETEM: &[(&str, &str)] = &[
     ("good", "delay 10ms 1ms loss 0.1%"),
     ("wifi", "delay 25ms 15ms distribution normal loss 2%"),
+    // A link narrower than the video: the app must back off by delay, not by loss.
+    ("slow", "delay 20ms rate 3mbit"),
 ];
 
 pub fn run(args: &[String]) -> Result<()> {
