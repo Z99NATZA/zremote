@@ -22,7 +22,9 @@ usage: cargo xtask <command>
   dist-windows             cross-compile zremote.exe with cargo-xwin
   screenshot DISPLAY OUT   save an X display as PNG (UI checks on Xvfb)
   perf [--scene S] [--seconds N]
-                           host on Xvfb + client on localhost; scenes: static typing scroll video";
+                           host on Xvfb + client on localhost; scenes: static typing scroll video
+  perf-netem [--profile good|wifi]
+                           same, inside docker under tc netem (bad Wi-Fi / good internet)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,6 +36,7 @@ fn main() -> Result<()> {
         Some("dist-windows") => dist_windows(),
         Some("screenshot") => screenshot(&args[1..]),
         Some("perf") => perf::run(&args[1..]),
+        Some("perf-netem") => perf::run_netem(&args[1..]),
         _ => {
             println!("{USAGE}");
             Ok(())

@@ -58,19 +58,28 @@ impl Scene {
     }
 }
 
+/// Network profiles from docs/scope.md §8 (netem args per direction on loopback).
+pub const NETEM: &[(&str, &str)] = &[
+    ("good", "delay 10ms 1ms loss 0.1%"),
+    ("wifi", "delay 25ms 15ms distribution normal loss 2%"),
+];
+
 pub fn run(args: &[String]) -> Result<()> {
     let seconds: u64 = arg(args, "--seconds")
         .map(str::parse)
         .transpose()?
         .unwrap_or(8);
     let only = arg(args, "--scene");
+    let profile = arg(args, "--profile").unwrap_or("lan");
 
-    let ok = cargo()
-        .args(["build", "--release", "-p", "zremote-app"])
-        .status()?
-        .success();
-    if !ok {
-        bail!("release build failed");
+    if !args.iter().any(|a| a == "--no-build") {
+        let ok = cargo()
+            .args(["build", "--release", "-p", "zremote-app"])
+            .status()?
+            .success();
+        if !ok {
+            bail!("release build failed");
+        }
     }
     let bin = root().join("target/release/zremote");
 
@@ -81,9 +90,16 @@ pub fn run(args: &[String]) -> Result<()> {
             continue;
         }
         let r = run_scene(&bin, scene, seconds).with_context(|| scene.name())?;
-        let rows = rows(scene, &r);
+        let rows = if profile == "lan" {
+            rows(scene, &r)
+        } else {
+            netem_rows(scene, &r)
+        };
         report::print(
-            &format!("Perf — {} ({seconds}s, 1920x1080, localhost)", scene.name()),
+            &format!(
+                "Perf — {} ({seconds}s, 1920x1080, network: {profile})",
+                scene.name()
+            ),
             &rows,
         );
         json.insert(scene.name().into(), r.json.clone());
@@ -92,7 +108,10 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let out = root().join("target/reports");
     std::fs::create_dir_all(&out)?;
-    std::fs::write(out.join("perf.json"), serde_json::to_string_pretty(&json)?)?;
+    std::fs::write(
+        out.join(format!("perf-{profile}.json")),
+        serde_json::to_string_pretty(&json)?,
+    )?;
     if !report::all_pass(&all_rows) {
         bail!("perf targets not met");
     }
@@ -225,6 +244,89 @@ fn rows(scene: Scene, r: &SceneResult) -> Vec<Row> {
         "MB",
     ));
     rows
+}
+
+/// Degraded networks: the scope target is "still usable, no freeze longer than 200 ms";
+/// latency and fps are shown for the record.
+fn netem_rows(scene: Scene, r: &SceneResult) -> Vec<Row> {
+    let f = |k: &str| r.json[k].as_f64();
+    let mut rows = vec![Row::max(
+        "connect",
+        2000.0,
+        f("connect_ms").unwrap_or(f64::MAX),
+        "ms",
+    )];
+    if scene != Scene::Static {
+        rows.push(opt_max("longest freeze", 200.0, f("max_gap_ms"), "ms"));
+        rows.push(Row::info(
+            "G2G p50 / p95",
+            format!(
+                "{} / {} ms",
+                f("g2g_p50_ms").map_or("–".into(), |v| format!("{v:.0}")),
+                f("g2g_p95_ms").map_or("–".into(), |v| format!("{v:.0}")),
+            ),
+        ));
+        rows.push(Row::info("fps", format!("{:.1}", f("fps").unwrap_or(0.0))));
+    }
+    rows.push(Row::info(
+        "bandwidth",
+        format!("{:.0} kbps", f("kbps").unwrap_or(0.0)),
+    ));
+    rows
+}
+
+/// Build a small image with tc + Xvfb and run the perf harness inside it under netem.
+pub fn run_netem(args: &[String]) -> Result<()> {
+    let ok = cargo()
+        .args(["build", "--release", "-p", "zremote-app"])
+        .status()?
+        .success()
+        && cargo().args(["build", "-p", "xtask"]).status()?.success();
+    if !ok {
+        bail!("build failed");
+    }
+    let ok = Command::new("docker")
+        .args(["build", "-q", "-t", "zremote-netem", "tools/netem"])
+        .current_dir(root())
+        .status()?
+        .success();
+    if !ok {
+        bail!("docker build failed");
+    }
+    let only = arg(args, "--profile");
+    let seconds = arg(args, "--seconds").unwrap_or("8");
+    let uid = String::from_utf8(Command::new("id").arg("-u").output()?.stdout)?;
+    let gid = String::from_utf8(Command::new("id").arg("-g").output()?.stdout)?;
+    let mut failed = Vec::new();
+    for (name, netem) in NETEM {
+        if only.is_some_and(|o| o != *name) {
+            continue;
+        }
+        // Root only for `tc`; the harness runs as the invoking user so reports stay theirs.
+        let script = format!(
+            "tc qdisc add dev lo root netem {netem} && \
+             setpriv --reuid={} --regid={} --clear-groups env HOME=/tmp \
+             ./target/debug/xtask perf --no-build --profile {name} --seconds {seconds}",
+            uid.trim(),
+            gid.trim()
+        );
+        let ok = Command::new("docker")
+            .args(["run", "--rm", "--cap-add", "NET_ADMIN", "-v"])
+            // Same path as on the host: xtask knows the repo root from compile time.
+            .arg(format!("{0}:{0}", root().display()))
+            .arg("-w")
+            .arg(root())
+            .args(["zremote-netem", "sh", "-c", &script])
+            .status()?
+            .success();
+        if !ok {
+            failed.push(*name);
+        }
+    }
+    if !failed.is_empty() {
+        bail!("netem targets not met: {failed:?}");
+    }
+    Ok(())
 }
 
 fn opt_max(metric: &'static str, target: f64, v: Option<f64>, unit: &str) -> Row {

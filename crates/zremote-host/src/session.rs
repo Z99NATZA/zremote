@@ -14,10 +14,17 @@ use zremote_proto::{Codec, Control, InputEvent, RawFrame, VideoHeader, clock};
 
 /// Frames allowed between encoder and network. Small = low latency; 2 keeps the pipe busy.
 const VIDEO_QUEUE: usize = 2;
+/// Unacknowledged frames allowed on the wire: enough to cover one RTT, never a backlog.
+const MIN_INFLIGHT: u64 = 2;
+const MAX_INFLIGHT: u64 = 8;
 
 struct Pipeline {
     stop: AtomicBool,
     force_keyframe: AtomicBool,
+    /// Frames handed to the network / acknowledged by the client / allowed in flight.
+    sent: AtomicU64,
+    acked: AtomicU64,
+    inflight_limit: AtomicU64,
     /// Current screen size, packed `w << 32 | h`, for the injector.
     size: AtomicU64,
     /// Capture → encoder (newest frame only).
@@ -60,6 +67,9 @@ pub async fn run(conn: Connection, auth: Authenticated, fps: u32) -> Result<(), 
     let pipe = Arc::new(Pipeline {
         stop: AtomicBool::new(false),
         force_keyframe: AtomicBool::new(false),
+        sent: AtomicU64::new(0),
+        acked: AtomicU64::new(0),
+        inflight_limit: AtomicU64::new(MIN_INFLIGHT),
         size: AtomicU64::new(pack(w, h)),
         frames: Latest::new(),
         recycled: Latest::new(),
@@ -124,6 +134,15 @@ pub async fn run(conn: Connection, auth: Authenticated, fps: u32) -> Result<(), 
                         .await?;
                 }
                 Control::RequestKeyframe => pipe.force_keyframe.store(true, Ordering::SeqCst),
+                Control::FrameAck { seq } => {
+                    pipe.acked.fetch_max(seq, Ordering::SeqCst);
+                    // Cover one round trip at the target frame rate, plus slack.
+                    let frame_ms = 1000 / u64::from(fps.max(1));
+                    let rtt_ms = conn.rtt().as_millis() as u64;
+                    let limit = (rtt_ms.div_ceil(frame_ms.max(1)) + MIN_INFLIGHT)
+                        .clamp(MIN_INFLIGHT, MAX_INFLIGHT);
+                    pipe.inflight_limit.store(limit, Ordering::Relaxed);
+                }
                 Control::Bye(_) => return Ok::<_, NetError>(()),
                 other => tracing::debug!(?other, "ignored control message"),
             }
@@ -218,7 +237,11 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
     while !p.stop.load(Ordering::Relaxed) {
         // Backpressure: wait for network room *before* taking a frame, so we always
         // encode the newest screen and never drop the final state.
-        if tx.capacity() == 0 {
+        let in_flight = p
+            .sent
+            .load(Ordering::SeqCst)
+            .saturating_sub(p.acked.load(Ordering::SeqCst));
+        if tx.capacity() == 0 || in_flight >= p.inflight_limit.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
@@ -246,6 +269,7 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
         p.recycled.put(frame);
         match result {
             Ok(Some(f)) => {
+                p.sent.fetch_add(1, Ordering::SeqCst);
                 if tx.blocking_send(f).is_err() {
                     return;
                 }

@@ -208,9 +208,10 @@ pub fn connect(args: &Args) -> Result<()> {
     let median = intervals.get(intervals.len() / 2).copied().unwrap_or(0);
     let mut jitter: Vec<u64> = intervals.iter().map(|i| i.abs_diff(median)).collect();
     jitter.sort_unstable();
+    let max_gap_ms = intervals.last().map_or(0.0, |v| *v as f64 / 1000.0);
     if json {
         println!(
-            "{{\"connect_ms\":{connected_ms},\"frames\":{},\"fps\":{:.2},\"kbps\":{:.0},\"rtt_ms\":{},\"latency_p50_ms\":{},\"latency_p95_ms\":{},\"g2g_p50_ms\":{},\"g2g_p95_ms\":{},\"jitter_p95_ms\":{}}}",
+            "{{\"connect_ms\":{connected_ms},\"frames\":{},\"fps\":{:.2},\"kbps\":{:.0},\"rtt_ms\":{},\"latency_p50_ms\":{},\"latency_p95_ms\":{},\"g2g_p50_ms\":{},\"g2g_p95_ms\":{},\"jitter_p95_ms\":{},\"max_gap_ms\":{max_gap_ms:.1}}}",
             s.frames_total,
             s.fps,
             s.kbps,

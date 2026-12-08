@@ -63,6 +63,9 @@ struct Shared {
     stats: Stats,
     closing: AtomicBool,
     close_now: tokio::sync::Notify,
+    /// Newest video frame received; acknowledged to the host on the control stream.
+    received_seq: std::sync::atomic::AtomicU64,
+    ack_now: tokio::sync::Notify,
     want_keyframe: AtomicBool,
 }
 
@@ -83,6 +86,8 @@ impl Session {
             stats: Stats::default(),
             closing: AtomicBool::new(false),
             close_now: tokio::sync::Notify::new(),
+            received_seq: std::sync::atomic::AtomicU64::new(0),
+            ack_now: tokio::sync::Notify::new(),
             want_keyframe: AtomicBool::new(false),
         });
         let (input_tx, input_rx) = tmpsc::unbounded_channel();
@@ -236,6 +241,8 @@ async fn run(
             let mut payload = used_rx.try_recv().unwrap_or_default();
             let header = rx.recv(&mut payload).await?;
             shared.stats.on_received(&header, payload.len());
+            shared.received_seq.store(header.seq, Ordering::SeqCst);
+            shared.ack_now.notify_one();
             if enc_tx.send((header, payload)).is_err() {
                 return Ok::<_, NetError>(());
             }
@@ -261,8 +268,16 @@ async fn run(
     let control = async {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         let mut last_ping = 0u64;
+        let mut acked = 0u64;
         loop {
             tokio::select! {
+                () = shared.ack_now.notified() => {
+                    let seq = shared.received_seq.load(Ordering::SeqCst);
+                    if seq > acked {
+                        acked = seq;
+                        ctrl_send.send(&Control::FrameAck { seq }).await?;
+                    }
+                }
                 () = shared.close_now.notified() => {
                     let _ = ctrl_send.send(&Control::Bye(zremote_proto::ByeReason::UserClosed)).await;
                     return Ok::<_, NetError>(());

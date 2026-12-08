@@ -22,6 +22,12 @@ pub enum Control {
     },
     /// Client → host: decoding broke or a frame was lost, send a keyframe now.
     RequestKeyframe,
+    /// Client → host: every video frame up to `seq` has arrived. The host keeps only a few
+    /// frames unacknowledged, so a slow network lowers the frame rate instead of building a
+    /// queue (latency stays bounded).
+    FrameAck {
+        seq: u64,
+    },
     /// Client → host, to measure RTT and the host clock offset.
     Ping {
         client_us: u64,
