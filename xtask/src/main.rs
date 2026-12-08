@@ -3,6 +3,7 @@
 mod deps;
 mod footprint;
 mod perf;
+mod png;
 mod report;
 mod tools;
 
@@ -19,6 +20,7 @@ usage: cargo xtask <command>
   fetch-tools              download Xvfb/Xephyr/nasm into .tools/ (no sudo)
   test-x11                 run all tests with X11 integration tests on a fresh Xvfb
   dist-windows             cross-compile zremote.exe with cargo-xwin
+  screenshot DISPLAY OUT   save an X display as PNG (UI checks on Xvfb)
   perf [--scene S] [--seconds N]
                            host on Xvfb + client on localhost; scenes: static typing scroll video";
 
@@ -30,6 +32,7 @@ fn main() -> Result<()> {
         Some("fetch-tools") => tools::fetch(),
         Some("test-x11") => tools::test_x11(),
         Some("dist-windows") => dist_windows(),
+        Some("screenshot") => screenshot(&args[1..]),
         Some("perf") => perf::run(&args[1..]),
         _ => {
             println!("{USAGE}");
@@ -61,5 +64,29 @@ fn dist_windows() -> Result<()> {
         bail!("cargo xwin failed — is it installed? see docs/dev/setup.md");
     }
     println!("built target/x86_64-pc-windows-msvc/dist/zremote.exe");
+    Ok(())
+}
+
+fn screenshot(args: &[String]) -> Result<()> {
+    let [display, out] = args else {
+        bail!("usage: cargo xtask screenshot DISPLAY OUT.png")
+    };
+    // SAFETY: single-threaded at this point; the capturer reads DISPLAY right after.
+    unsafe {
+        std::env::set_var("DISPLAY", display);
+        std::env::remove_var("WAYLAND_DISPLAY");
+    }
+    let mut cap = zremote_capture::open(zremote_capture::Backend::X11)?;
+    let f = cap
+        .next_frame(std::time::Duration::from_secs(2))?
+        .context("no frame")?;
+    png::write_bgra(
+        std::path::Path::new(out),
+        f.width,
+        f.height,
+        f.stride,
+        &f.data,
+    )?;
+    println!("{out}: {}x{}", f.width, f.height);
     Ok(())
 }

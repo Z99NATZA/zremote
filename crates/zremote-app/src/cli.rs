@@ -22,7 +22,7 @@ impl Args {
         Self(args)
     }
 
-    fn value(&self, flag: &str) -> Option<&str> {
+    pub fn value(&self, flag: &str) -> Option<&str> {
         let i = self.0.iter().position(|a| a == flag)?;
         self.0.get(i + 1).map(String::as_str)
     }

@@ -1,0 +1,156 @@
+//! Home screen: this machine's address + PIN, and a form to connect elsewhere.
+
+use std::net::SocketAddr;
+
+use egui::{Align, Layout, RichText};
+use zremote_host::HostState;
+
+use super::theme;
+
+pub enum HomeAction {
+    Connect { addr: SocketAddr, pin: String },
+    KickController,
+}
+
+#[derive(Default)]
+pub struct Home {
+    addr: String,
+    pin: String,
+    pub error: Option<String>,
+    local_ip: Option<String>,
+}
+
+impl Home {
+    pub fn new() -> Self {
+        Self {
+            local_ip: local_ip(),
+            ..Self::default()
+        }
+    }
+
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        host: &HostState,
+        my_pin: &str,
+        connecting: bool,
+    ) -> Option<HomeAction> {
+        let mut action = None;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(28))
+            .show(ui, |ui| {
+                ui.label(RichText::new("เครื่องนี้").color(theme::TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 40.0;
+                    big_value(ui, "ที่อยู่", &self.my_address(host));
+                    big_value(ui, "PIN", my_pin);
+                });
+
+                match host {
+                    HostState::Connected { peer_name, .. } => {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("กำลังถูกควบคุมโดย {peer_name}"))
+                                    .color(theme::PRIMARY),
+                            );
+                            if ui.add(theme::danger_button("ตัดการเชื่อมต่อ")).clicked()
+                            {
+                                action = Some(HomeAction::KickController);
+                            }
+                        });
+                    }
+                    HostState::Failed(e) => {
+                        ui.label(RichText::new(e).color(theme::DANGER).small());
+                    }
+                    _ => {}
+                }
+
+                ui.add_space(18.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                ui.label(RichText::new("เชื่อมต่อไปยัง").color(theme::TEXT_MUTED));
+                let mut submit = false;
+                ui.horizontal(|ui| {
+                    let a = ui.add_sized(
+                        [220.0, 34.0],
+                        egui::TextEdit::singleline(&mut self.addr).hint_text("IP"),
+                    );
+                    let p = ui.add_sized(
+                        [110.0, 34.0],
+                        egui::TextEdit::singleline(&mut self.pin).hint_text("PIN"),
+                    );
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    submit |= (a.lost_focus() || p.lost_focus()) && enter;
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let label = if connecting {
+                            "กำลังเชื่อมต่อ…"
+                        } else {
+                            "เชื่อมต่อ"
+                        };
+                        let b = ui.add_enabled(!connecting, theme::primary_button(label));
+                        submit |= b.clicked();
+                    });
+                });
+                if let Some(e) = &self.error {
+                    ui.label(RichText::new(e).color(theme::DANGER));
+                }
+
+                if submit && !connecting {
+                    match crate::cli::resolve(&self.addr) {
+                        Ok(addr) if !self.pin.trim().is_empty() => {
+                            self.error = None;
+                            action = Some(HomeAction::Connect {
+                                addr,
+                                pin: self.pin.trim().to_owned(),
+                            });
+                        }
+                        Ok(_) => self.error = Some("ใส่ PIN".into()),
+                        Err(_) => self.error = Some("ที่อยู่ไม่ถูกต้อง".into()),
+                    }
+                }
+            });
+        action
+    }
+
+    fn my_address(&self, host: &HostState) -> String {
+        let port = match host {
+            HostState::Listening { addr }
+            | HostState::Connected {
+                peer_addr: addr, ..
+            } => Some(addr.port()),
+            _ => None,
+        };
+        let ip = self.local_ip.clone().unwrap_or_else(|| "—".into());
+        match port {
+            Some(p)
+                if p != zremote_proto::DEFAULT_PORT
+                    && !matches!(host, HostState::Connected { .. }) =>
+            {
+                format!("{ip}:{p}")
+            }
+            _ => ip,
+        }
+    }
+}
+
+fn big_value(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(label).small().color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new(value)
+                .heading()
+                .color(theme::PRIMARY)
+                .strong(),
+        );
+    });
+}
+
+/// The LAN address other machines would use (no packet is sent).
+fn local_ip() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    Some(s.local_addr().ok()?.ip().to_string())
+}
