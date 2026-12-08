@@ -37,6 +37,7 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 rustix = { version = "1", default-features = false, features = ["std", "fs", "mm", "event"] }
 thiserror = "2"
 tracing = "0.1"
+windows = { version = "0.101", default-features = false }
 x11rb = { version = "0.14", default-features = false, features = ["shm", "damage", "xtest", "xfixes", "randr"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "std"] }
 

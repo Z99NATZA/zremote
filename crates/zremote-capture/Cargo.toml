@@ -19,5 +19,14 @@ x11rb.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
 [lints]
 workspace = true
