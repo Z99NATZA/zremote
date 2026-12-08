@@ -4,6 +4,11 @@ use std::time::Duration;
 
 use zremote_proto::RawFrame;
 
+#[cfg(windows)]
+mod dxgi;
+#[cfg(target_os = "linux")]
+mod x11;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     /// Windows DXGI Desktop Duplication.
@@ -82,7 +87,13 @@ fn detect_unix(
 }
 
 pub fn open(backend: Backend) -> Result<Box<dyn Capturer>, CaptureError> {
-    Err(CaptureError::Unsupported(backend))
+    match backend {
+        #[cfg(windows)]
+        Backend::Dxgi => dxgi::open(),
+        #[cfg(target_os = "linux")]
+        Backend::X11 => x11::open(),
+        other => Err(CaptureError::Unsupported(other)),
+    }
 }
 
 #[cfg(test)]
