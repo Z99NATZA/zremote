@@ -7,6 +7,9 @@ use zremote_proto::RawFrame;
 #[cfg(windows)]
 mod dxgi;
 #[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod wayland;
+#[cfg(target_os = "linux")]
 mod x11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +95,8 @@ pub fn open(backend: Backend) -> Result<Box<dyn Capturer>, CaptureError> {
         Backend::Dxgi => dxgi::open(),
         #[cfg(target_os = "linux")]
         Backend::X11 => x11::open(),
+        #[cfg(target_os = "linux")]
+        Backend::Wayland => wayland::open(),
         other => Err(CaptureError::Unsupported(other)),
     }
 }

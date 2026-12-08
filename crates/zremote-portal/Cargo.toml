@@ -1,0 +1,17 @@
+[package]
+name = "zremote-portal"
+description = "Linux Wayland: one xdg-desktop-portal RemoteDesktop+ScreenCast session shared by capture and input."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

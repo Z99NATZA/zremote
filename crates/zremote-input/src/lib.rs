@@ -3,6 +3,8 @@
 mod held;
 pub mod keymap;
 
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
@@ -48,6 +50,8 @@ pub fn open(backend: Backend) -> Result<Box<dyn InputInjector>, InputError> {
         Backend::SendInput => windows::open(),
         #[cfg(target_os = "linux")]
         Backend::XTest => x11::open(),
+        #[cfg(target_os = "linux")]
+        Backend::WaylandPortal => wayland::open(),
         other => Err(InputError::Unsupported(other)),
     }
 }
