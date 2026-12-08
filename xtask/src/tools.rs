@@ -9,18 +9,28 @@ use anyhow::{Context, Result, bail};
 use crate::root;
 
 const PACKAGES: &[&str] = &["xvfb", "xserver-xephyr", "nasm"];
+const MINGW: &[&str] = &[
+    "binutils-mingw-w64-x86-64",
+    "gcc-mingw-w64-base",
+    "gcc-mingw-w64-x86-64-posix",
+    "gcc-mingw-w64-x86-64-posix-runtime",
+    "g++-mingw-w64-x86-64-posix",
+    "mingw-w64-x86-64-dev",
+    "mingw-w64-common",
+];
 
 fn tools_dir() -> PathBuf {
     root().join(".tools")
 }
 
 /// `apt-get download` + `dpkg-deb -x` into `.tools/` (no root needed).
-pub fn fetch() -> Result<()> {
+pub fn fetch(mingw: bool) -> Result<()> {
     let debs = tools_dir().join("debs");
     std::fs::create_dir_all(&debs)?;
     let ok = Command::new("apt-get")
         .arg("download")
         .args(PACKAGES)
+        .args(if mingw { MINGW } else { &[] })
         .current_dir(&debs)
         .status()
         .context("apt-get")?

@@ -5,8 +5,9 @@ xtask = "run --quiet -p xtask --"
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# `cargo xtask dist-windows` sets the full flags for this target (it needs absolute paths).
 [target.x86_64-pc-windows-gnu]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=-static"]
 
 # openh264 SIMD assembly needs nasm. `cargo xtask fetch-tools` puts one here without sudo;
 # a NASM set in your environment wins (force = false).
