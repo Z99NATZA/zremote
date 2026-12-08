@@ -22,6 +22,14 @@ zremote-client = { path = "crates/zremote-client" }
 
 # external
 anyhow = "1"
+getrandom = "0.4"
+hmac = "0.12"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+sha2 = "0.10"
+spake2 = "0.4"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
 yuvutils-rs = { version = "0.8", default-features = false, features = ["rdm", "avx", "sse"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }

@@ -8,7 +8,21 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+getrandom.workspace = true
+hmac.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+serde.workspace = true
+sha2.workspace = true
+spake2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 zremote-proto.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
