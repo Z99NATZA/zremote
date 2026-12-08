@@ -172,10 +172,11 @@
 - `cargo xtask perf`: รัน host + client อัตโนมัติ ออกผลเป็นตารางและ JSON (ทำใน Phase 1)
 - **Glass-to-glass อัตโนมัติ:** host ฝัง timestamp เป็นบล็อกพิกเซลไว้ในภาพ แล้ว client อ่านกลับหลัง decode
 - **เนื้อหาบนจอ 4 แบบ:** จอนิ่ง, พิมพ์ใน editor, scroll เว็บ, วิดีโอเต็มจอ
-- **เน็ต 3 แบบ** (`tc netem`):
+- **เน็ต 4 แบบ** (`tc netem` ใน Docker):
   - LAN
   - เน็ตดี: ping 20 ms, loss 0.1%
   - Wi-Fi แย่: ping 50 ms, jitter 30 ms, loss 2%
+  - ท่อแคบ: ping 40 ms, 3 Mbit
 - Tracy, `cargo flamegraph`, `criterion`, `cargo bloat`, `cargo build --timings`, `cargo deny`
 
 ### รอบการปรับ (ไม่ใช่ทำครั้งเดียวจบ)
@@ -267,7 +268,7 @@ Perf Report — รอบที่ N (เครื่อง: ..., เน็ต: 
 - [ ] เครื่อง Windows จริง (หรือ VM) สำหรับรัน `zremote.exe` และยืนยันตัวเลข perf
 - [ ] ทดสอบ Wayland บน GNOME จริง (ต้องกดอนุญาตใน dialog ของ portal ครั้งแรก)
 - [ ] Soak test 8 ชั่วโมง (ทำแล้วแค่ 10 นาที: client RAM คงที่, host เพิ่มใน 4 นาทีแรกแล้วนิ่ง)
-- [ ] Wi-Fi แย่ ฉาก video เต็มจอ: ภาพค้าง ≤ 200 ms ผ่านแค่ 3/5 รอบ → ทำ adaptive bitrate (ดู perf/LOG.md)
+- [ ] (ทางเลือก) ลดความละเอียดตามแบนด์วิดท์ สำหรับท่อที่แคบกว่าเนื้อหา (video บนท่อ 3 Mbit: G2G ~150 ms)
 
 ---
 
@@ -289,5 +290,6 @@ Perf Report — รอบที่ N (เครื่อง: ..., เน็ต: 
 | UI ด้วย eframe (egui) | winit + glutin + egui_glow | egui-winit กลืน Ctrl+C/X/V และไม่ส่ง modifier / CapsLock / Win → คุมเครื่องปลายทางไม่ครบ |
 | Build `.exe` ด้วย cargo-xwin | mingw-w64 ใน `.tools/` (cargo-xwin ยังใช้ได้) | ติดตั้งได้โดยไม่ใช้ sudo; ได้ไฟล์เดียวเหมือนกัน |
 | วัด RAM ด้วย RSS | private memory (USS) หักหน้าของ library GL driver | บน Xvfb ไม่มี GPU, Mesa llvmpipe โหลด libLLVM ~60 MB (RSS) / ~20 MB (private) ซึ่งเครื่องที่มี GPU ไม่โหลด แสดงตัวเลขเต็มไว้ในรายงานด้วย |
-| Video ทนการสูญหาย | reliable stream เดียว + `FrameAck` จำกัดเฟรมบนสาย | ง่ายกว่าและวัดแล้วผ่านเป้า Wi-Fi แย่ (freeze ≤ 200 ms) |
+| Video ทนการสูญหาย | reliable stream เดียว + `FrameAck` จำกัดเฟรมบนสาย + adaptive bitrate | ง่ายกว่าและวัดแล้วผ่านเป้า Wi-Fi แย่ (freeze ≤ 200 ms) 5/5 รอบ |
+| QUIC congestion control แบบ BBR | controller ของเราเองที่ไม่ลดเพราะ loss แบบสุ่ม | BBR/Cubic ของ quinn ลดความเร็วจน video ค้างบน Wi-Fi loss 2%; การคุมความแออัดย้ายไปที่ app (ดูความหน่วง) |
 | tc netem / ip netns บนเครื่อง | netem ใน Docker | Ubuntu 26.04 ปิด user namespace แบบไม่ใช้ root |

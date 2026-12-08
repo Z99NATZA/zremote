@@ -76,7 +76,19 @@ client                                   host
 
 - client ส่ง `FrameAck { seq }` เมื่อได้รับเฟรม `seq`
 - host encode เฟรมใหม่ได้เมื่อ `sent − acked < limit`, `limit = clamp(ceil(RTT / frame_interval) + 2, 2, 8)`
-- ผล: เน็ตแคบลง → fps ลดเอง (bitrate ลดตาม) แต่ latency ไม่สะสมใน buffer ของ QUIC
+- `RTT` ในสูตรคือ RTT **ต่ำสุด**ของ session (ถ้าใช้ RTT ปัจจุบัน คิวที่ยาวขึ้นจะยิ่งยอมให้เฟรมค้างมากขึ้น)
+- client ack **หลัง decode** → decoder ช้าก็ทำให้ host ช้าลงด้วย ไม่มีคิวสะสมฝั่ง client; ถ้าคิว decode เต็มจะทิ้งเฟรมแล้วขอ keyframe
+- ผล: เน็ตแคบลง → fps ลดเอง แต่ latency ไม่สะสมใน buffer ของ QUIC
+
+### Adaptive bitrate (host)
+
+- ทุก 500 ms: ถูก gate กั้น > 25% ของเวลา หรือ RTT > 2 × RTT ต่ำสุด + 20 ms → bitrate × 0.7; กั้น < 5% และ RTT ใกล้ต่ำสุด → × 1.15 (สูงสุด = ค่าเริ่มต้น, ต่ำสุด 300 kbps)
+- เปลี่ยนด้วย `ENCODER_OPTION_BITRATE` ระหว่างทำงาน → ไม่เกิด keyframe; encoder ไม่ข้ามเฟรม (ลดคุณภาพแทน)
+
+### Congestion control ของ QUIC
+
+- ใช้ controller ของเราเอง (`zremote-net/src/cc.rs`) แทน BBR/Cubic: loss แบบสุ่มไม่ทำให้ลดความเร็ว (ลดเมื่อ loss > 10% ใน 1 วินาที หรือ persistent congestion), window = 2 × ข้อมูลที่ส่งถึงต่อ RTT ใน [256 KB, 8 MB]
+- การคุมความแออัดจริงทำที่ app ด้วยความหน่วง (flow control + adaptive bitrate ด้านบน)
 
 ### InputEvent
 
