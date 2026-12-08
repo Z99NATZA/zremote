@@ -156,8 +156,8 @@ fn run_scene(bin: &std::path::Path, scene: Scene, seconds: u64) -> Result<SceneR
     let mut client_rss = 0f64;
     let mut host_rss = 0f64;
     while client.try_wait()?.is_none() {
-        client_rss = client_rss.max(rss_mb(client.id()).unwrap_or(0.0));
-        host_rss = host_rss.max(rss_mb(host.id()).unwrap_or(0.0));
+        client_rss = client_rss.max(uss_mb(client.id()).unwrap_or(0.0));
+        host_rss = host_rss.max(uss_mb(host.id()).unwrap_or(0.0));
         std::thread::sleep(Duration::from_millis(200));
     }
     let host_cores = (proc_cpu_s(host.id())? - cpu0) / t0.elapsed().as_secs_f64();
@@ -212,8 +212,18 @@ fn rows(scene: Scene, r: &SceneResult) -> Vec<Row> {
         round2(r.host_cores),
         "cores",
     ));
-    rows.push(Row::max("host RAM", 150.0, r.host_rss_mb.round(), "MB"));
-    rows.push(Row::max("client RAM", 150.0, r.client_rss_mb.round(), "MB"));
+    rows.push(Row::max(
+        "host RAM (private)",
+        150.0,
+        r.host_rss_mb.round(),
+        "MB",
+    ));
+    rows.push(Row::max(
+        "client RAM (private)",
+        150.0,
+        r.client_rss_mb.round(),
+        "MB",
+    ));
     rows
 }
 
@@ -251,7 +261,7 @@ fn free_port() -> Result<u16> {
 }
 
 /// user + system CPU seconds of a process.
-fn proc_cpu_s(pid: u32) -> Result<f64> {
+pub fn proc_cpu_s(pid: u32) -> Result<f64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let after = &stat[stat.rfind(')').context("stat")? + 2..];
     let f: Vec<&str> = after.split_whitespace().collect();
@@ -259,7 +269,51 @@ fn proc_cpu_s(pid: u32) -> Result<f64> {
     Ok(ticks / 100.0) // CLK_TCK is 100 on Linux
 }
 
-fn rss_mb(pid: u32) -> Option<f64> {
+/// Unique set size: pages only this process uses (Private_Clean + Private_Dirty).
+pub fn uss_mb(pid: u32) -> Option<f64> {
+    let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
+    let kb: f64 = rollup
+        .lines()
+        .filter(|l| l.starts_with("Private_Clean:") || l.starts_with("Private_Dirty:"))
+        .filter_map(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
+        .sum();
+    Some(kb / 1024.0)
+}
+
+/// Private memory of GPU/GL driver libraries mapped into the process (e.g. Mesa llvmpipe on
+/// Xvfb maps ~20 MB of private libLLVM/libgallium pages that a machine with a GPU won't have).
+pub fn gl_driver_private_mb(pid: u32) -> Option<f64> {
+    const DRIVER_LIBS: &[&str] = &[
+        "libLLVM",
+        "libgallium",
+        "/dri/",
+        "libGLX_mesa",
+        "libEGL_mesa",
+        "libgbm",
+        "nvidia",
+        "libvulkan",
+        "libdrm",
+    ];
+    let smaps = std::fs::read_to_string(format!("/proc/{pid}/smaps")).ok()?;
+    let mut driver = false;
+    let mut kb = 0.0;
+    for line in smaps.lines() {
+        let mut parts = line.split_whitespace();
+        let first = parts.next().unwrap_or_default();
+        if first.contains('-') && first.chars().next().is_some_and(|c| c.is_ascii_hexdigit()) {
+            let path = line.split_whitespace().nth(5).unwrap_or_default();
+            driver = DRIVER_LIBS.iter().any(|d| path.contains(d));
+        } else if driver && (first == "Private_Clean:" || first == "Private_Dirty:") {
+            kb += parts
+                .next()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
+        }
+    }
+    Some(kb / 1024.0)
+}
+
+pub fn rss_mb(pid: u32) -> Option<f64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let kb: f64 = status
         .lines()

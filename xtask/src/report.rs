@@ -29,6 +29,16 @@ impl Row {
         }
     }
 
+    /// Shown for context only; never fails.
+    pub fn info(metric: &'static str, actual: String) -> Self {
+        Row {
+            metric,
+            target: "info".into(),
+            actual,
+            status: Status::Pending,
+        }
+    }
+
     pub fn pending(metric: &'static str, target: &str) -> Self {
         Row {
             metric,

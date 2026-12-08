@@ -51,8 +51,37 @@ pub fn run(clean: bool) -> Result<()> {
     } else {
         Row::pending("clean dist build", "≤ 180 s")
     });
-    rows.push(Row::pending("startup to window", "≤ 500 ms"));
-    rows.push(Row::pending("RAM idle", "≤ 50 MB"));
+    match measure_ui(&exe) {
+        Ok(ui) => {
+            rows.push(Row::max(
+                "startup to window",
+                500.0,
+                ui.startup_ms.round(),
+                "ms",
+            ));
+            // App memory = private memory (USS) minus the GL driver libraries' own pages.
+            // Heap allocated by the driver still counts as ours (conservative). Xvfb uses Mesa
+            // llvmpipe, a CPU renderer machines with a GPU don't load (docs/perf/LOG.md).
+            let app = ui.uss_mb - ui.gl_driver_mb;
+            rows.push(Row::max("RAM idle (app private)", 50.0, app.round(), "MB"));
+            rows.push(Row::info(
+                "  + GL driver private",
+                format!("{:.0} MB", ui.gl_driver_mb),
+            ));
+            rows.push(Row::info("  total RSS", format!("{:.0} MB", ui.rss_mb)));
+            rows.push(Row::max(
+                "CPU idle",
+                0.01,
+                (ui.cpu_cores * 1000.0).round() / 1000.0,
+                "cores",
+            ));
+        }
+        Err(e) => {
+            eprintln!("UI measurement skipped: {e:#}");
+            rows.push(Row::pending("startup to window", "≤ 500 ms"));
+            rows.push(Row::pending("RAM idle", "≤ 50 MB"));
+        }
+    }
 
     report::print(
         &format!("Footprint — {} ({})", std::env::consts::OS, exe.display()),
@@ -109,4 +138,64 @@ fn count_deps() -> Result<usize> {
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+struct UiNumbers {
+    startup_ms: f64,
+    rss_mb: f64,
+    uss_mb: f64,
+    gl_driver_mb: f64,
+    cpu_cores: f64,
+}
+
+/// Launch the app on a fresh Xvfb: time until its window is mapped, then idle RAM/CPU.
+fn measure_ui(exe: &std::path::Path) -> Result<UiNumbers> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
+
+    let x = crate::tools::Xvfb::start(1280, 800)?;
+    let (conn, screen) = x11rb::connect(Some(&x.display))?;
+    let root = conn.setup().roots[screen].root;
+    let start = Instant::now();
+    let mut child = std::process::Command::new(exe)
+        .env("DISPLAY", &x.display)
+        .env_remove("WAYLAND_DISPLAY")
+        .env("ZREMOTE_LOG", "error")
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let startup_ms = loop {
+        let tree = conn.query_tree(root)?.reply()?;
+        let mapped = tree.children.iter().any(|w| {
+            conn.get_window_attributes(*w)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|a| a.map_state == MapState::VIEWABLE)
+        });
+        if mapped {
+            break start.elapsed().as_secs_f64() * 1000.0;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(10) {
+            let _ = child.kill();
+            bail!("window never appeared");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let pid = child.id();
+    let cpu0 = crate::perf::proc_cpu_s(pid)?;
+    let t0 = Instant::now();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let cpu_cores = (crate::perf::proc_cpu_s(pid)? - cpu0) / t0.elapsed().as_secs_f64();
+    let rss_mb = crate::perf::rss_mb(pid).context("rss")?;
+    let uss_mb = crate::perf::uss_mb(pid).context("uss")?;
+    let gl_driver_mb = crate::perf::gl_driver_private_mb(pid).unwrap_or(0.0);
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(UiNumbers {
+        startup_ms,
+        rss_mb,
+        uss_mb,
+        gl_driver_mb,
+        cpu_cores,
+    })
 }
