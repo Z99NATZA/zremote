@@ -22,6 +22,8 @@ zremote-client = { path = "crates/zremote-client" }
 
 # external
 anyhow = "1"
+openh264 = { version = "0.9", default-features = false, features = ["source"] }
+yuvutils-rs = { version = "0.8", default-features = false, features = ["rdm", "avx", "sse"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 rustix = { version = "1", default-features = false, features = ["std", "fs", "mm", "event"] }
