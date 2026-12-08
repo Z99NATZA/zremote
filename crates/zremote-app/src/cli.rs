@@ -2,7 +2,10 @@
 //!
 //! ```text
 //! zremote host    [--listen ADDR] [--pin PIN] [--fps N]
-//! zremote connect ADDR --pin PIN [--seconds N] [--json]
+//! zremote connect ADDR --pin PIN [--seconds N] [--json] [--measure]
+//! ```
+//! `--measure` reads the glass-to-glass marker painted by `cargo xtask perf`.
+//! ```text
 //! ```
 
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -37,7 +40,7 @@ impl Args {
                 continue;
             }
             if a.starts_with("--") {
-                skip = !matches!(a.as_str(), "--json");
+                skip = !matches!(a.as_str(), "--json" | "--measure");
                 continue;
             }
             return Some(a);
@@ -106,6 +109,9 @@ pub fn connect(args: &Args) -> Result<()> {
         .transpose()?
         .unwrap_or(10);
     let json = args.flag("--json");
+    let measure = args.flag("--measure");
+    let mut g2g_us: Vec<u64> = Vec::new();
+    let mut frame_times: Vec<Instant> = Vec::new();
 
     let session = Session::connect(
         ClientConfig {
@@ -134,6 +140,12 @@ pub fn connect(args: &Args) -> Result<()> {
     let mut next_print = Instant::now() + Duration::from_secs(1);
     while Instant::now() < until {
         if let Some(f) = session.take_frame() {
+            let now = Instant::now();
+            if measure && let Some(m) = zremote_client::marker::read(&f.rgba, f.width, f.height) {
+                let wall = zremote_proto::clock::wall_us();
+                g2g_us.push(zremote_client::marker::elapsed_us(m, wall));
+            }
+            frame_times.push(now);
             session.recycle(f.rgba);
         }
         if let SessionState::Closed { reason } = session.state() {
@@ -151,24 +163,35 @@ pub fn connect(args: &Args) -> Result<()> {
                 s.frames_total
             );
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_micros(if measure { 500 } else { 2000 }));
     }
 
     let s = session.stats().snapshot();
     let mut lat = session.stats().drain_latencies();
     lat.sort_unstable();
-    let pct = |p: f64| -> Option<f64> {
-        (!lat.is_empty()).then(|| lat[((lat.len() - 1) as f64 * p) as usize] as f64 / 1000.0)
-    };
+    let pct = |p: f64| percentile_ms(&lat, p);
+    g2g_us.sort_unstable();
+    // Frame pacing: how far each frame interval strays from the median interval.
+    let mut intervals: Vec<u64> = frame_times
+        .windows(2)
+        .map(|w| (w[1] - w[0]).as_micros() as u64)
+        .collect();
+    intervals.sort_unstable();
+    let median = intervals.get(intervals.len() / 2).copied().unwrap_or(0);
+    let mut jitter: Vec<u64> = intervals.iter().map(|i| i.abs_diff(median)).collect();
+    jitter.sort_unstable();
     if json {
         println!(
-            "{{\"connect_ms\":{connected_ms},\"frames\":{},\"fps\":{:.2},\"kbps\":{:.0},\"rtt_ms\":{},\"latency_p50_ms\":{},\"latency_p95_ms\":{}}}",
+            "{{\"connect_ms\":{connected_ms},\"frames\":{},\"fps\":{:.2},\"kbps\":{:.0},\"rtt_ms\":{},\"latency_p50_ms\":{},\"latency_p95_ms\":{},\"g2g_p50_ms\":{},\"g2g_p95_ms\":{},\"jitter_p95_ms\":{}}}",
             s.frames_total,
             s.fps,
             s.kbps,
             opt(s.rtt_ms.map(f64::from)),
             opt(pct(0.50)),
             opt(pct(0.95)),
+            opt(percentile_ms(&g2g_us, 0.50)),
+            opt(percentile_ms(&g2g_us, 0.95)),
+            opt(percentile_ms(&jitter, 0.95)),
         );
     } else {
         println!(
@@ -181,6 +204,12 @@ pub fn connect(args: &Args) -> Result<()> {
     session.disconnect();
     std::thread::sleep(Duration::from_millis(300));
     Ok(())
+}
+
+/// `p`-th percentile of sorted µs samples, in ms.
+fn percentile_ms(sorted_us: &[u64], p: f64) -> Option<f64> {
+    (!sorted_us.is_empty())
+        .then(|| sorted_us[((sorted_us.len() - 1) as f64 * p).round() as usize] as f64 / 1000.0)
 }
 
 fn fmt_ms(v: Option<f32>) -> String {

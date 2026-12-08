@@ -8,6 +8,7 @@
 //!
 //! Must not depend on `zremote-host`, `zremote-capture` or `zremote-input`.
 
+pub mod marker;
 mod stats;
 
 use std::net::SocketAddr;

@@ -2,6 +2,7 @@
 
 mod deps;
 mod footprint;
+mod perf;
 mod report;
 mod tools;
 
@@ -18,7 +19,8 @@ usage: cargo xtask <command>
   fetch-tools              download Xvfb/Xephyr/nasm into .tools/ (no sudo)
   test-x11                 run all tests with X11 integration tests on a fresh Xvfb
   dist-windows             cross-compile zremote.exe with cargo-xwin
-  perf                     latency benchmark (Phase 1)";
+  perf [--scene S] [--seconds N]
+                           host on Xvfb + client on localhost; scenes: static typing scroll video";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,7 +30,7 @@ fn main() -> Result<()> {
         Some("fetch-tools") => tools::fetch(),
         Some("test-x11") => tools::test_x11(),
         Some("dist-windows") => dist_windows(),
-        Some("perf") => bail!("perf harness arrives in Phase 1"),
+        Some("perf") => perf::run(&args[1..]),
         _ => {
             println!("{USAGE}");
             Ok(())
