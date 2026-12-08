@@ -7,6 +7,8 @@
 - Key ส่งเป็น **ตำแหน่งปุ่ม** (USB HID usage) — layout ภาษาเป็นของ host
 - Mouse ส่งเป็น **สัดส่วนของจอ** (`u16` 0–65535) — จอสองฝั่งขนาดต่างกันได้
 - เวลาเป็น µs ของ monotonic clock ฝั่ง host
+- client ส่ง `FrameAck` ทุกเฟรม → host ไม่ปล่อยเฟรมค้างบนสายเกินที่ RTT ต้องใช้ (latency ไม่สะสม)
+- เชื่อมต่อด้วย ID ผ่าน rendezvous server: ดู [server.md](server.md)
 
 ---
 
@@ -22,9 +24,9 @@
 
 | Channel | ลักษณะ | เนื้อหา |
 |---|---|---|
-| Control | reliable, ordered | `Hello`, `AuthStep`, `AuthResult`, `SessionStart`, `RequestKeyframe`, `Ping`/`Pong`, `Bye` |
+| Control | reliable, ordered | `Hello`, `AuthStep`, `AuthResult`, `SessionStart`, `RequestKeyframe`, `FrameAck`, `Ping`/`Pong`, `Bye` |
 | Input | reliable, ordered, priority สูงสุด | `InputEvent` |
-| Video | ทนการสูญหาย | `VideoHeader` + H.264 — เฟรมหายให้ client ส่ง `RequestKeyframe` แทนการรอ resend |
+| Video | reliable stream เดียว | `VideoHeader` + H.264 — decode พังเมื่อไหร่ client ส่ง `RequestKeyframe` |
 
 ### Framing
 
@@ -51,11 +53,30 @@ client                         host
   │ ←─────────────────── Pong ──│
 ```
 
-### Authentication (ออกแบบ Phase 1)
+### Authentication
 
-- รหัสผ่าน/PIN ใช้ **PAKE** (เช่น SPAKE2) ผ่าน `AuthStep(Vec<u8>)` — รหัสผ่านไม่ถูกส่งบน network และกัน MITM ได้แม้ cert เป็น self-signed
-- ผูกผล PAKE เข้ากับ TLS session (channel binding)
-- ใส่ผิดเกินกำหนด → `AuthError::RateLimited { retry_after_s }`
+```
+client                                   host
+  Hello ───────────────────────────────►
+  ◄─────────────────────────────── Hello
+  AuthStep(spake_c) ───────────────────►
+  ◄──────────────────── AuthStep(spake_h)
+  AuthStep(mac_c) ─────────────────────►   host ตรวจ: client รู้ PIN
+  ◄───────────────────── AuthStep(mac_h)   client ตรวจ: host รู้ PIN
+  ◄─────────────────────── AuthResult(Ok)
+```
+
+- SPAKE2 (Ed25519) จาก PIN → `key` ร่วมกัน; PIN ไม่เคยถูกส่งบน network และเดาแบบ offline ไม่ได้
+- `mac = HMAC-SHA256(key, role ‖ TLS exporter)` → ผูกกับ TLS session นี้ (channel binding): MITM มี TLS 2 ชุด exporter ไม่ตรง → fail ทั้งสองฝั่ง
+- cert ของ host เป็น self-signed สร้างใหม่ทุกครั้ง; client ยอมรับทุก cert แต่ยังตรวจ handshake signature
+- กัน brute force (`AuthLimiter`): ต่อ IP ผิดฟรี 3 ครั้ง แล้ว lock 10 s → 20 s → … ≤ 10 นาที; ทั้งเครื่องผิดเกิน 20 ครั้ง/นาที → lock ทุกคน 1 นาที
+- host ส่ง `AuthResult(Err)` แล้วรอจนถึงปลายทางก่อนปิด connection
+
+### Flow control (`FrameAck`)
+
+- client ส่ง `FrameAck { seq }` เมื่อได้รับเฟรม `seq`
+- host encode เฟรมใหม่ได้เมื่อ `sent − acked < limit`, `limit = clamp(ceil(RTT / frame_interval) + 2, 2, 8)`
+- ผล: เน็ตแคบลง → fps ลดเอง (bitrate ลดตาม) แต่ latency ไม่สะสมใน buffer ของ QUIC
 
 ### InputEvent
 
@@ -94,4 +115,9 @@ px = round(x * (width - 1) / 65535)      host:   norm → pixel
 - `VideoHeader.capture_us` / `encoded_us` = host monotonic µs
 - client ประมาณ offset จาก `Ping { client_us }` / `Pong { client_us, host_us }`:
   `offset ≈ host_us - (client_send + client_recv) / 2`
-- ใช้คำนวณ latency แต่ละขั้นใน perf report
+- ใช้คำนวณ latency (capture → decoded) ใน stats overlay และ perf report
+
+### Session จบ
+
+- client ส่ง `Bye` ทันทีที่กดตัดการเชื่อมต่อ (ไม่รอ tick) แล้วปิด QUIC
+- host ปิด connection อื่นที่เข้ามาระหว่างมี session ด้วย code 2 = busy (client แสดง "ปลายทางกำลังถูกใช้งานอยู่")

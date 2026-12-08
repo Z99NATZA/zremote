@@ -53,9 +53,12 @@
 
 - หน้าจอ remote เต็มพื้นที่
 - toolbar ซ่อนอยู่ แสดงเมื่อเลื่อนเมาส์ไปขอบบน
-- perf overlay (latency / fps / bitrate) เปิดด้วย shortcut — ปิดเป็น default
+- toolbar: ชื่อเครื่องปลายทาง, ปุ่ม "สถิติ" (latency / fps / bitrate / rtt) และ "ตัดการเชื่อมต่อ" — ปิดสถิติเป็น default
 
 ### Implementation
 
-- egui + glow, repaint เฉพาะเมื่อมี event (idle CPU ~0%)
-- สีทั้งหมดอยู่ที่เดียว (`theme.rs` ใน `zremote-app`) ห้าม hard-code สีในหน้าจอ
+- winit + glutin + egui_glow (ไม่ใช้ eframe — ดู [architecture.md](architecture.md#ui-loop)) repaint เฉพาะเมื่อมี event (idle CPU ~0%)
+- สีทั้งหมดอยู่ที่เดียว (`crates/zremote-app/src/ui/theme.rs`) ห้าม hard-code สีในหน้าจอ
+- ฟอนต์ไทยโหลดจากระบบตอนเปิด (Noto Sans Thai / Loma / Garuda บน Linux, Leelawadee UI / Tahoma บน Windows) ไม่ฝังใน binary
+- เมื่อตั้งค่า rendezvous server แล้ว ช่อง "ที่อยู่" จะแสดง **ID** แทน IP และช่องปลายทางรับได้ทั้ง ID และ IP
+- `zremote --connect ID|IP --pin PIN` เปิดแอปแล้วเชื่อมต่อทันที

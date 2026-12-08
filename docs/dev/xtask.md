@@ -4,9 +4,13 @@
 |---|---|
 | `cargo xtask footprint` | build profile `dist` ใหม่ทั้งหมด แล้วรายงาน binary size / จำนวน dependency / เวลา build เทียบเป้า |
 | `cargo xtask footprint --no-clean` | เหมือนข้างบนแต่ไม่ clean (ไม่วัดเวลา build) |
-| `cargo xtask check-deps` | ตรวจกฎ dependency ระหว่าง crate ([architecture.md](../architecture.md)) |
-| `cargo xtask dist-windows` | cross-compile `zremote.exe` ด้วย `cargo-xwin` |
-| `cargo xtask perf` | latency benchmark (Phase 1) |
+| `cargo xtask check-deps` | ตรวจกฎ dependency ระหว่าง crate |
+| `cargo xtask fetch-tools [--mingw]` | โหลด Xvfb / Xephyr / nasm (+ mingw-w64) ลง `.tools/` ไม่ต้องใช้ sudo |
+| `cargo xtask test-x11` | test ทั้งหมด + X11 integration test บน Xvfb ใหม่ |
+| `cargo xtask perf [--scene S] [--seconds N]` | host บน Xvfb + client บน localhost, ฉาก: static typing scroll video |
+| `cargo xtask perf-netem [--profile good\|wifi]` | เหมือนข้างบนใน Docker ภายใต้ `tc netem` |
+| `cargo xtask dist-windows` | `zremote.exe` ไฟล์เดียว (mingw ใน `.tools/` หรือ cargo-xwin) |
+| `cargo xtask screenshot DISPLAY OUT.png` | จับภาพจอ X (ตรวจ UI บน Xvfb) |
 
 ---
 
@@ -17,3 +21,6 @@
 - ไม่ผ่านเป้า → exit code ≠ 0 (ใช้เป็น gate ได้)
 - เป้าใน `xtask/src/footprint.rs` ต้องตรงกับ [scope.md §6](../scope.md) — แก้พร้อมกันเสมอ
 - จำนวน dependency = crate ที่ไม่ซ้ำใน `cargo tree -p zremote-app -e normal,build`
+- RAM ของแอป = private memory (USS) **หัก** หน้าหน่วยความจำของ library GL driver (libLLVM, libgallium, …) ที่ Xvfb ต้องใช้ render ด้วย CPU; heap ที่ driver จองยังนับเป็นของแอป (ค่าที่ได้จึงสูงกว่าจริงเล็กน้อย) และแสดง RSS รวมไว้ด้วย
+- perf: glass-to-glass วัดจาก marker ขาวดำ 48 bit ที่ฉากวาดไว้มุมซ้ายบน (เวลา wall clock) อ่านกลับหลัง decode — ยังไม่รวมเวลา render บนจอ client
+- perf-netem: image `zremote-netem` (ubuntu:26.04 + iproute2 + xvfb) สร้างอัตโนมัติ; container รันด้วย `--cap-add NET_ADMIN`, ใส่ netem บน `lo` ด้วย root แล้วรัน harness เป็น uid ของผู้ใช้

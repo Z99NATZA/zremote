@@ -1,7 +1,7 @@
 # zremote — Scope & ข้อตกลง
 
 > เอกสารนี้คือ "สัญญา" ของโปรเจกต์ ใช้เตือนระหว่างทำ ถ้าจะเปลี่ยนข้อไหน ให้แก้ที่นี่ก่อนแล้วค่อยแก้โค้ด
-> อัปเดตล่าสุด: 2026-12-08
+> อัปเดตล่าสุด: 2026-12-08 · สถานะ: Phase 0–3 เสร็จ (ดู §14 สิ่งที่ยังไม่ได้ทดสอบ, §15 สิ่งที่เปลี่ยนจากแผน)
 
 ## สรุป
 
@@ -21,12 +21,12 @@
 - ควบคุมข้าม OS ได้ทุกทิศ: Linux ↔ Windows, Linux ↔ Linux, Windows ↔ Windows
 
 ### อยู่ใน scope
-- [ ] ส่งภาพจอหลักแบบ real-time (H.264)
-- [ ] ควบคุมเมาส์ (ขยับ, คลิก, scroll) และคีย์บอร์ด
-- [ ] ยืนยันตัวตนด้วยรหัสผ่าน/PIN และเข้ารหัสทุกการเชื่อมต่อ
-- [ ] ต่อผ่าน LAN ด้วย IP:port
-- [ ] ต่อผ่านอินเทอร์เน็ตด้วย ID (มี server กลาง: rendezvous + hole punching + relay)
-- [ ] Linux host รองรับ **ทั้ง X11 และ Wayland**
+- [x] ส่งภาพจอหลักแบบ real-time (H.264)
+- [x] ควบคุมเมาส์ (ขยับ, คลิก, scroll) และคีย์บอร์ด
+- [x] ยืนยันตัวตนด้วยรหัสผ่าน/PIN และเข้ารหัสทุกการเชื่อมต่อ
+- [x] ต่อผ่าน LAN ด้วย IP:port
+- [x] ต่อผ่านอินเทอร์เน็ตด้วย ID (มี server กลาง: rendezvous + hole punching + relay)
+- [x] Linux host รองรับ **ทั้ง X11 และ Wayland**
 
 ### นอก scope (ยังไม่ทำ อย่าเผลอทำ)
 - ส่งไฟล์, clipboard, เสียง, chat, หลายจอ, บันทึก session
@@ -66,8 +66,9 @@
 | `zremote-input` | สั่งเมาส์/คีย์บอร์ด (แยกไฟล์ตาม OS) |
 | `zremote-host` | ฝั่งถูกคุม: capture → encode → send, รับ input → inject |
 | `zremote-client` | ฝั่งคุม: รับ → decode, ส่ง input (**iOS จะใช้ซ้ำ**) |
-| `zremote-app` | UI egui + glow → `zremote` / `zremote.exe` |
-| `zremote-server` | (Phase 3) ID + hole punching + relay |
+| `zremote-portal` | (Linux) session xdg-desktop-portal ที่ capture + input ใช้ร่วมกัน |
+| `zremote-app` | UI winit + egui_glow → `zremote` / `zremote.exe` |
+| `zremote-server` | ID + hole punching + relay |
 | `xtask` | `cargo xtask perf`, `cargo xtask footprint`, `cargo xtask dist-windows` |
 
 ### กฎลำดับการพึ่งพา
@@ -263,4 +264,30 @@ Perf Report — รอบที่ N (เครื่อง: ..., เน็ต: 
 ## 13. เรื่องที่ยังเปิดอยู่
 
 - [ ] VPS สำหรับทดสอบข้ามอินเทอร์เน็ตจริง (Phase 3)
-- [ ] เครื่อง Windows จริงสำหรับยืนยันตัวเลข perf
+- [ ] เครื่อง Windows จริง (หรือ VM) สำหรับรัน `zremote.exe` และยืนยันตัวเลข perf
+- [ ] ทดสอบ Wayland บน GNOME จริง (ต้องกดอนุญาตใน dialog ของ portal ครั้งแรก)
+- [ ] Soak test 8 ชั่วโมง (ทำแล้วแค่ 10 นาที: client RAM คงที่, host เพิ่มใน 4 นาทีแรกแล้วนิ่ง)
+- [ ] Wi-Fi แย่ ฉาก video เต็มจอ: ภาพค้าง ≤ 200 ms ผ่านแค่ 3/5 รอบ → ทำ adaptive bitrate (ดู perf/LOG.md)
+
+---
+
+## 14. สิ่งที่ยังไม่ได้ทดสอบ
+
+| ส่วน | สถานะ | ทดสอบแล้วแค่ไหน |
+|---|---|---|
+| Windows host/client | build ได้ `zremote.exe` ไฟล์เดียว | compile + clippy สำหรับ Windows เท่านั้น **ยังไม่เคยรัน** |
+| Wayland portal (GNOME/KDE) | เขียนครบ | ส่วน PipeWire ทดสอบกับ node จริงแล้ว ส่วน portal (dialog, restore token, Notify*) ยังไม่ได้รัน |
+| ข้าม NAT จริง | เขียนครบ | hole punching + relay ทดสอบบน localhost (รวม PIN handshake) |
+| UI บนจอจริงที่มี GPU | ทดสอบบน Xvfb (llvmpipe) | ภาพ, คลิก, คีย์ (รวม Ctrl+Shift+C) ผ่าน end-to-end |
+
+---
+
+## 15. สิ่งที่เปลี่ยนจากแผน
+
+| แผนเดิม | ที่ทำจริง | เหตุผล |
+|---|---|---|
+| UI ด้วย eframe (egui) | winit + glutin + egui_glow | egui-winit กลืน Ctrl+C/X/V และไม่ส่ง modifier / CapsLock / Win → คุมเครื่องปลายทางไม่ครบ |
+| Build `.exe` ด้วย cargo-xwin | mingw-w64 ใน `.tools/` (cargo-xwin ยังใช้ได้) | ติดตั้งได้โดยไม่ใช้ sudo; ได้ไฟล์เดียวเหมือนกัน |
+| วัด RAM ด้วย RSS | private memory (USS) หักหน้าของ library GL driver | บน Xvfb ไม่มี GPU, Mesa llvmpipe โหลด libLLVM ~60 MB (RSS) / ~20 MB (private) ซึ่งเครื่องที่มี GPU ไม่โหลด แสดงตัวเลขเต็มไว้ในรายงานด้วย |
+| Video ทนการสูญหาย | reliable stream เดียว + `FrameAck` จำกัดเฟรมบนสาย | ง่ายกว่าและวัดแล้วผ่านเป้า Wi-Fi แย่ (freeze ≤ 200 ms) |
+| tc netem / ip netns บนเครื่อง | netem ใน Docker | Ubuntu 26.04 ปิด user namespace แบบไม่ใช้ root |

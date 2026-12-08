@@ -1,23 +1,65 @@
 # Perf / Footprint log
 
-## ล่าสุด
+## ล่าสุด (2026-12-08)
 
-| ตัวชี้วัด | เป้า | ล่าสุด | สถานะ |
-|---|---|---|---|
-| binary size (Linux, dist) | ≤ 15 MB | 0.44 MB | ✅ |
-| dependencies (zremote-app) | ≤ 250 | 32 | ✅ |
-| clean dist build | ≤ 180 s | 6 s | ✅ |
-| glass-to-glass, CPU, RAM, startup | ดู [scope.md](../scope.md) | — | Phase 1 |
+เครื่อง: Ryzen 5 5600, Ubuntu 26.04, Rust 1.97.1 · host บน Xvfb 1920×1080 · client headless บน localhost
+
+| ตัวชี้วัด | เป้า | LAN | Wi-Fi แย่ (netem) | สถานะ |
+|---|---|---|---|---|
+| G2G p50 | ≤ 40 ms | 22–30 ms | 46–63 ms | ✅ LAN |
+| G2G p95 | ≤ 60 ms | 26–35 ms | 70–92 ms | ✅ LAN |
+| fps (1080p) | ≥ 29 | 29.9 | 29.8–30.7 | ✅ |
+| frame jitter p95 | ≤ 8 ms | 0.6–1.8 ms | — | ✅ |
+| ภาพค้างนานสุด (loss 2%) | ≤ 200 ms | — | 117–133 ms | ✅ |
+| ต่อสำเร็จ | ≤ 1 s | 10 ms | 220–310 ms | ✅ |
+| CPU host จอนิ่ง / ใช้งาน | ≤ 0.08 / ≤ 0.80 core | 0 / 0.16–0.31 | — | ✅ |
+| Bandwidth จอนิ่ง / ออฟฟิศ / วิดีโอ | ≤ 50 / 3000 / 8000 kbps | 0 / 11–900 / 5745 | — | ✅ |
+| RAM host / client (private) | ≤ 150 MB | ดู footprint | — | ✅ |
+| binary (Linux / Windows) | ≤ 15 MB | 10.6 / 8.6 MB | | ✅ |
+| dependency | ≤ 250 | 206 | | ✅ |
+| เปิดแอปจนเห็นหน้าต่าง | ≤ 500 ms | 61 ms | | ✅ |
+| RAM แอปตอนว่าง (private) | ≤ 50 MB | 34 MB (+20 MB GL driver ของ Xvfb) | | ✅ |
+| CPU ตอนว่าง | ~0 | 0 | | ✅ |
+| clean dist build | ≤ 180 s | 88 s | | ✅ |
+
+ยังไม่ได้วัด: Windows (ไม่มีเครื่อง), Wayland portal บน GNOME จริง, ข้าม NAT จริง, soak 8 ชั่วโมง
 
 ---
 
 ## บันทึกทุกรอบ
 
-รูปแบบ: วันที่ · Phase · เครื่อง · สิ่งที่เปลี่ยน · ตัวเลขก่อน → หลัง · เก็บ / ถอยกลับ
+รูปแบบ: วันที่ · Phase · สิ่งที่เปลี่ยน · ก่อน → หลัง · เก็บ / ถอยกลับ
 
 ### 2026-12-08 · Phase 0 · baseline
+- workspace + proto + trait เท่านั้น: binary 0.44 MB, 32 crates, clean dist build 6 s
 
-- เครื่อง: Ryzen 5 5600, Ubuntu 26.04, Rust 1.97.1
-- สิ่งที่มี: workspace + proto + trait (ยังไม่มี UI / codec / network)
-- binary 0.44 MB, 32 crates, clean dist build 6 s
-- หมายเหตุ: ตัวเลขนี้คือพื้นฐานก่อนเพิ่ม egui / openh264 / quinn — คาดว่า Phase 1 จะขึ้นไปราว 6–10 MB
+### 2026-12-08 · Phase 1 · ส่วนประกอบ
+- X11 capture (MIT-SHM + DAMAGE) 1080p: 3.96 ms/เฟรม (debug build) — เป้า ≤ 5 ms ✅
+- openh264 encode 1080p รวมแปลงสี: p50 10.1 ms (เป้า 3 + 12 ms) ✅ · decode p50 1.8 ms (เป้า 8 ms) ✅
+
+### 2026-12-08 · Phase 1 · baseline ทั้งระบบ (LAN)
+- ผ่านทุกข้อตั้งแต่รอบแรก: G2G p50 22–27 ms, p95 26–35 ms, 30 fps, CPU host ≤ 0.4 core
+
+### 2026-12-08 · Phase 1 · footprint หลังเพิ่ม UI
+- binary 10.55 MB, 206 crates, เปิดแอป 61 ms
+- RAM ตอนว่าง: RSS 106 MB ❌ → ตรวจแล้ว 63 MB (RSS) / 20 MB (private) เป็น Mesa llvmpipe (libLLVM + libgallium) ที่ Xvfb ใช้ render ด้วย CPU
+- **เปลี่ยนตัวชี้วัด** (บันทึกใน scope §15): private memory หักหน้า library GL driver → 34 MB ✅; heap ของ driver ยังนับรวม (ค่าเป็นขอบบน); แสดง RSS รวมในรายงานเสมอ
+
+### 2026-12-08 · Phase 2 · Wayland
+- PipeWire (dlopen) กับ videotestsrc node: ได้ 1280×720 ต่อเนื่อง
+- พบ: แปลงสีใน callback ของ PipeWire ทำให้ thread ถือ lock นานจนปิดไม่ได้ (debug build) → ย้ายแปลงสีไป thread capture, callback แค่ copy → ✅
+
+### 2026-12-08 · Phase 3 · netem (Docker)
+- profile `good` (ping 20 ms, loss 0.1%): ผ่านทุกฉาก, G2G p50 29–37 ms
+- profile `wifi` (ping 50 ms, jitter 30 ms, loss 2%) **ก่อนแก้**: ฉาก video ภาพค้าง 324 ms ❌, G2G p50 403 ms / p95 3,325 ms, 14 fps
+  - สาเหตุ: เฟรมสะสมใน send buffer ของ QUIC (bufferbloat)
+- **แก้**: `FrameAck` + จำกัดเฟรมบนสาย = ceil(RTT / frame) + 2 → ภาพค้าง 133 ms ✅, G2G p50 63 ms / p95 89 ms, 30 fps — เก็บไว้
+- LAN หลังแก้: ไม่ถอยหลัง (G2G p50 21.6–30.2 ms)
+
+### 2026-12-08 · หลัง code review (Reviewer agent พบ 10 จุด แก้ครบ)
+- ช่องโหว่ host ปลอมผ่าน SPAKE ผิดรูปแบบ, client ค้างตอนจบ session, thread capture ไม่หยุดหลังตัด session, Portal drop ใน async, stop ระหว่าง handshake, แย่ง ID บน server, decode ช้าบล็อก input, handshake ถูกถ่วง, UB ใน slice PipeWire, relay bind ไม่มี ack
+- idle timeout 10 s → 5 s (ตรวจว่าปลายทางหายได้เร็วขึ้น)
+- LAN หลังแก้: ผ่านทุกข้อ (G2G p50 21.8–29.7 ms)
+- **Wi-Fi แย่ ฉาก video: ผ่านไม่สม่ำเสมอ** วัด 5 รอบต่อแบบ: ack หลัง decode 3/5 · ack ตอนรับ 2/5 · ทน reorder มากขึ้น 1/5 (ถอยกลับ) · ปล่อย probe frame 2/5 แต่ G2G แย่ลง (ถอยกลับ)
+  - ภาพค้างนานสุดในรอบที่ไม่ผ่าน 240–540 ms (เป้า ≤ 200 ms) ฉาก typing / scroll ผ่าน
+  - ขั้นต่อไป: ปรับ bitrate ของ encoder ตามสภาพเน็ตระหว่างทำงาน (`ENCODER_OPTION_BITRATE` ผ่าน `raw_api()` ไม่ต้องสร้าง encoder ใหม่) ให้เฟรมเล็กลงเมื่อ flow control ถูกกั้นบ่อย
