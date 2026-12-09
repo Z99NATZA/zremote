@@ -2,6 +2,34 @@ use std::collections::BTreeSet;
 
 use zremote_proto::{InputEvent, KeyCode, MouseButton};
 
+/// Which kinds of input this machine's user lets the controller send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allow {
+    pub keyboard: bool,
+    pub mouse: bool,
+}
+
+impl Default for Allow {
+    fn default() -> Self {
+        Self {
+            keyboard: true,
+            mouse: true,
+        }
+    }
+}
+
+impl Allow {
+    pub fn permits(&self, event: &InputEvent) -> bool {
+        match event {
+            InputEvent::Key { .. } => self.keyboard,
+            InputEvent::MouseMove(_)
+            | InputEvent::MouseButton { .. }
+            | InputEvent::Wheel { .. } => self.mouse,
+            InputEvent::ReleaseAll => true,
+        }
+    }
+}
+
 /// Tracks which keys/buttons a client holds down on the host.
 ///
 /// - Expands [`InputEvent::ReleaseAll`] into one release per held key/button.
@@ -61,12 +89,30 @@ impl Held {
 
     /// Release everything held. Modifiers go last so e.g. Ctrl+C is not seen as plain C.
     pub fn release_all(&mut self, out: &mut Vec<InputEvent>) {
+        self.release_buttons(out);
+        self.release_keys(out);
+    }
+
+    /// Release what `allow` no longer permits, so nothing stays stuck once it is switched off.
+    pub fn restrict(&mut self, allow: Allow, out: &mut Vec<InputEvent>) {
+        if !allow.mouse {
+            self.release_buttons(out);
+        }
+        if !allow.keyboard {
+            self.release_keys(out);
+        }
+    }
+
+    fn release_buttons(&mut self, out: &mut Vec<InputEvent>) {
         for button in self.buttons.drain(..) {
             out.push(InputEvent::MouseButton {
                 button,
                 pressed: false,
             });
         }
+    }
+
+    fn release_keys(&mut self, out: &mut Vec<InputEvent>) {
         let (mods, keys): (Vec<_>, Vec<_>) = std::mem::take(&mut self.keys)
             .into_iter()
             .partition(|k| k.is_modifier());
@@ -118,6 +164,42 @@ mod tests {
                 key(KeyCode::CONTROL_LEFT, false),
             ]
         );
+        assert!(h.is_empty());
+    }
+
+    #[test]
+    fn switching_off_releases_only_that_kind() {
+        let mut h = Held::new();
+        let mut out = Vec::new();
+        let left = |pressed| InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        };
+        h.filter(key(KeyCode::SHIFT_LEFT, true), &mut out);
+        h.filter(left(true), &mut out);
+        out.clear();
+
+        let no_keyboard = Allow {
+            keyboard: false,
+            mouse: true,
+        };
+        h.restrict(no_keyboard, &mut out);
+        assert_eq!(out, vec![key(KeyCode::SHIFT_LEFT, false)]);
+        assert!(!no_keyboard.permits(&key(KeyCode::A, true)));
+        assert!(no_keyboard.permits(&left(true)));
+        assert!(no_keyboard.permits(&InputEvent::ReleaseAll));
+
+        out.clear();
+        h.restrict(Allow::default(), &mut out);
+        assert!(out.is_empty());
+        h.restrict(
+            Allow {
+                keyboard: true,
+                mouse: false,
+            },
+            &mut out,
+        );
+        assert_eq!(out, vec![left(false)]);
         assert!(h.is_empty());
     }
 

@@ -9,7 +9,7 @@ use zremote_capture::{Backend, CaptureError, Capturer};
 
 use crate::rate::RateController;
 use zremote_codec::{EncodedFrame, EncoderConfig};
-use zremote_input::{Held, InputInjector};
+use zremote_input::{Allow, Held, InputInjector};
 use zremote_net::{Authenticated, Connection, FramedRecv, NetError, VideoSend};
 use zremote_proto::slot::Latest;
 use zremote_proto::{Codec, Control, InputEvent, RawFrame, VideoHeader, clock};
@@ -20,8 +20,39 @@ const VIDEO_QUEUE: usize = 2;
 const MIN_INFLIGHT: u64 = 2;
 const MAX_INFLIGHT: u64 = 8;
 
+/// The host user's keyboard / mouse switches, shared with the UI.
+pub(crate) struct AllowFlags {
+    keyboard: AtomicBool,
+    mouse: AtomicBool,
+}
+
+impl Default for AllowFlags {
+    fn default() -> Self {
+        let a = Allow::default();
+        Self {
+            keyboard: AtomicBool::new(a.keyboard),
+            mouse: AtomicBool::new(a.mouse),
+        }
+    }
+}
+
+impl AllowFlags {
+    pub(crate) fn get(&self) -> Allow {
+        Allow {
+            keyboard: self.keyboard.load(Ordering::Relaxed),
+            mouse: self.mouse.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn set(&self, a: Allow) {
+        self.keyboard.store(a.keyboard, Ordering::Relaxed);
+        self.mouse.store(a.mouse, Ordering::Relaxed);
+    }
+}
+
 struct Pipeline {
     stop: AtomicBool,
+    allow: Arc<AllowFlags>,
     force_keyframe: AtomicBool,
     /// Frames handed to the network / acknowledged by the client / allowed in flight.
     sent: AtomicU64,
@@ -54,7 +85,12 @@ fn unpack(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, v as u32)
 }
 
-pub async fn run(conn: Connection, auth: Authenticated, fps: u32) -> Result<(), NetError> {
+pub async fn run(
+    conn: Connection,
+    auth: Authenticated,
+    fps: u32,
+    allow: Arc<AllowFlags>,
+) -> Result<(), NetError> {
     let Authenticated {
         send: mut ctrl_send,
         recv: mut ctrl_recv,
@@ -79,6 +115,7 @@ pub async fn run(conn: Connection, auth: Authenticated, fps: u32) -> Result<(), 
 
     let pipe = Arc::new(Pipeline {
         stop: AtomicBool::new(false),
+        allow,
         force_keyframe: AtomicBool::new(false),
         sent: AtomicU64::new(0),
         acked: AtomicU64::new(0),
@@ -365,7 +402,11 @@ fn inject_loop(backend: Backend, p: &Pipeline, rx: mpsc::Receiver<InputEvent>) {
         }
     };
     loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        let event = rx.recv_timeout(Duration::from_millis(100));
+        // Switched off (here or while waiting): let go of anything the controller holds.
+        let allow = p.allow.get();
+        held.restrict(allow, &mut batch);
+        match event {
             Ok(ev) => {
                 let s = p.size.load(Ordering::Relaxed);
                 if s != size {
@@ -373,10 +414,14 @@ fn inject_loop(backend: Backend, p: &Pipeline, rx: mpsc::Receiver<InputEvent>) {
                     let (w, h) = unpack(s);
                     injector.set_screen_size(w, h);
                 }
-                held.filter(ev, &mut batch);
+                if allow.permits(&ev) {
+                    held.filter(ev, &mut batch);
+                }
                 flush(&mut injector, &mut batch);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) if !p.stop.load(Ordering::Relaxed) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) if !p.stop.load(Ordering::Relaxed) => {
+                flush(&mut injector, &mut batch);
+            }
             Err(_) => break,
         }
     }

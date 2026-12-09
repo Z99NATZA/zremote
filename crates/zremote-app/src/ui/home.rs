@@ -2,15 +2,28 @@
 
 use egui::{Align, Layout, RichText};
 use zremote_client::Target;
-use zremote_host::HostState;
+use zremote_host::{Allow, HostState};
 use zremote_net::rendezvous::ServerAddrs;
 use zremote_proto::signal;
 
 use super::theme;
 
 pub enum HomeAction {
-    Connect { target: Target, pin: String },
+    Connect {
+        target: Target,
+        pin: String,
+    },
     KickController,
+    /// The keyboard / mouse switches changed.
+    SetAllow(Allow),
+}
+
+/// What the home screen shows about this machine.
+pub struct ThisMachine<'a> {
+    pub host: &'a HostState,
+    pub id: Option<u64>,
+    pub pin: &'a str,
+    pub allow: Allow,
 }
 
 #[derive(Default)]
@@ -32,12 +45,16 @@ impl Home {
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
-        host: &HostState,
-        my_id: Option<u64>,
+        me: &ThisMachine,
         server: Option<ServerAddrs>,
-        my_pin: &str,
         connecting: bool,
     ) -> Option<HomeAction> {
+        let ThisMachine {
+            host,
+            id: my_id,
+            pin: my_pin,
+            allow,
+        } = *me;
         let mut action = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(28))
@@ -65,6 +82,15 @@ impl Home {
                                 action = Some(HomeAction::KickController);
                             }
                         });
+                        let mut a = allow;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 20.0;
+                            ui.checkbox(&mut a.keyboard, "keyboard");
+                            ui.checkbox(&mut a.mouse, "mouse");
+                        });
+                        if a != allow {
+                            action = Some(HomeAction::SetAllow(a));
+                        }
                     }
                     HostState::Failed(e) => {
                         ui.label(RichText::new(e).color(theme::DANGER).small());

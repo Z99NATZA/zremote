@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use egui_glow::EguiGlow;
 use glow::HasContext as _;
-use home::{Home, HomeAction};
+use home::{Home, HomeAction, ThisMachine};
 use remote::{Remote, RemoteAction};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -78,6 +78,13 @@ impl App {
             None
         });
         let mut cfg = HostConfig::new(pin.clone());
+        // Testing: run a second app next to the real one.
+        if let Some(listen) = std::env::var("ZREMOTE_LISTEN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            cfg.listen = listen;
+        }
         let saved_identity = server.map(|_| crate::config::identity());
         cfg.rendezvous = server.zip(saved_identity.clone());
         let host = Host::start(cfg, move || wake());
@@ -148,15 +155,19 @@ impl App {
         }
         let server = self.server;
         let connecting = self.remote.is_some() && peer.is_none();
+        let me = ThisMachine {
+            host: &host_state,
+            id: my_id,
+            pin: &self.pin,
+            allow: self.host.input_allow(),
+        };
         let mut home_action = None;
         let mut remote_action = None;
         gfx.egui
             .run(&gfx.win.window, |ui| match (&mut self.remote, &peer) {
                 (Some(r), Some(name)) => remote_action = r.ui(ui, name),
                 _ => {
-                    home_action =
-                        self.home
-                            .ui(ui, &host_state, my_id, server, &self.pin, connecting);
+                    home_action = self.home.ui(ui, &me, server, connecting);
                 }
             });
 
@@ -177,6 +188,7 @@ impl App {
         match home_action {
             Some(HomeAction::Connect { target, pin }) => self.connect(target, pin),
             Some(HomeAction::KickController) => self.host.disconnect(),
+            Some(HomeAction::SetAllow(a)) => self.host.set_input_allow(a),
             None => {}
         }
         if let Some(RemoteAction::Disconnect) = remote_action

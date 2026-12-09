@@ -10,7 +10,7 @@ mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
-pub use held::Held;
+pub use held::{Allow, Held};
 use zremote_proto::InputEvent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

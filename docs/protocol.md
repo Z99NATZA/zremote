@@ -103,6 +103,7 @@ client                                   host
 host กรองทุก event ผ่าน `Held` (`zremote-input`):
 - release ของปุ่มที่ไม่ได้กด → ทิ้ง
 - `ReleaseAll` / disconnect → ปล่อยทุกปุ่ม โดยปล่อย modifier **ทีหลังสุด**
+- ผู้ใช้ฝั่ง host ปิด keyboard / mouse (`Allow`) → event ชนิดนั้นถูกทิ้ง และปุ่มชนิดนั้นที่ค้างอยู่ถูกปล่อยทันที (`Held::restrict`, เช็คทุก ≤ 100 ms แม้ไม่มี event เข้ามา) — ไม่มีข้อความบน wire
 
 ### NormPos
 

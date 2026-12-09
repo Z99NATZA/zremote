@@ -119,6 +119,8 @@ pub fn test_x11() -> Result<()> {
         .args(["test", "--workspace"])
         .env("DISPLAY", &x.display)
         .env("ZREMOTE_X11_TEST", "1")
+        // Run against the Xvfb, never the desktop's Wayland session (its portal dialog).
+        .env("XDG_SESSION_TYPE", "x11")
         .env_remove("WAYLAND_DISPLAY")
         .status()?
         .success();

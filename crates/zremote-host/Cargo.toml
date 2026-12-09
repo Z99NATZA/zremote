@@ -16,5 +16,11 @@ zremote-input.workspace = true
 zremote-net.workspace = true
 zremote-proto.workspace = true
 
+[dev-dependencies]
+zremote-client.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb.workspace = true
+
 [lints]
 workspace = true

@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 pub use zremote_capture as capture;
 pub use zremote_codec as codec;
 pub use zremote_input as input;
+pub use zremote_input::Allow;
 use zremote_net::rendezvous::{Identity, ServerAddrs};
 use zremote_net::{AuthLimiter, Authenticated, Connection, NetError};
 
@@ -72,6 +73,8 @@ struct Shared {
     /// Registered identity (ID may change if the old one was taken).
     identity: Mutex<Option<Identity>>,
     online: AtomicBool,
+    /// Keyboard / mouse switches; back to "allowed" for every new session.
+    allow: Arc<session::AllowFlags>,
     /// Set by the UI to drop the current session.
     kick: AtomicBool,
     stop: AtomicBool,
@@ -141,6 +144,16 @@ impl Host {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// What the controller may send (keyboard / mouse switches).
+    pub fn input_allow(&self) -> Allow {
+        self.shared.allow.get()
+    }
+
+    /// Takes effect at once; held keys / buttons of a switched-off kind are released.
+    pub fn set_input_allow(&self, allow: Allow) {
+        self.shared.allow.set(allow);
     }
 
     /// End the current session (the "disconnect" button).
@@ -263,6 +276,7 @@ async fn serve(
         }
         let peer_addr = conn.remote_address();
         tracing::info!(%peer_addr, peer = %auth.peer_name, "session started");
+        shared.allow.set(Allow::default());
         notify(HostState::Connected {
             peer_name: auth.peer_name.clone(),
             peer_addr,
@@ -276,7 +290,7 @@ async fn serve(
             }
         };
         let result = tokio::select! {
-            r = session::run(conn.clone(), auth, config.fps) => r,
+            r = session::run(conn.clone(), auth, config.fps, shared.allow.clone()) => r,
             _ = wait_flag(&shared.kick) => Ok(()),
             _ = wait_flag(&shared.stop) => Ok(()),
             _ = busy => Ok(()),
