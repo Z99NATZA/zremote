@@ -1,7 +1,8 @@
 //! Which remembered devices are reachable right now (the dots in the app's list).
 //!
 //! A background thread asks the LAN every few seconds, and the rendezvous server (if any)
-//! less often. Cheap: one small broadcast and, every 15 s, one short QUIC exchange.
+//! less often. Cheap: one small broadcast and, every 30 s, one short QUIC exchange (the
+//! server allows ~128 IDs per minute per address).
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +13,7 @@ use zremote_net::rendezvous::ServerAddrs;
 
 const LAN_EVERY: Duration = Duration::from_secs(4);
 const LAN_WAIT: Duration = Duration::from_millis(600);
-const SERVER_EVERY: Duration = Duration::from_secs(15);
+const SERVER_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Shared {

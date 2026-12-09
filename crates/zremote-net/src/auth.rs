@@ -229,7 +229,10 @@ pub async fn host_handshake(
             }
             Err(e) => return Err(e),
         };
-        if let Err(secs) = limiter.check(ip, Instant::now()) {
+        // PIN guessing (from anyone) must not lock out remembered devices: they skip the
+        // limiter. A bad signature from them still counts as a failure below.
+        let remembered = mode == AuthMode::Key && trust.allows(&peer);
+        if !remembered && let Err(secs) = limiter.check(ip, Instant::now()) {
             let e = AuthError::RateLimited {
                 retry_after_s: secs,
             };
@@ -253,7 +256,7 @@ pub async fn host_handshake(
                 send.send(&Control::AuthStep(mac_h)).await?;
             }
             AuthMode::Key => {
-                if !trust.allows(&peer) {
+                if !remembered {
                     return Err(reject(&mut send, AuthError::NotTrusted).await);
                 }
             }

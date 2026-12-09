@@ -34,24 +34,39 @@ fn write(name: &str, value: &str) -> Result<()> {
 }
 
 /// The saved identity, or a new random one (saved right away).
+///
+/// File: `v2 ID secret_hex`. A file without `v2` comes from a build that sent the secret
+/// itself to the rendezvous server; since the secret is now the device's private key, such a
+/// secret is replaced (the ID is kept).
 pub fn identity() -> Identity {
-    if let Some(text) = read("identity")
-        && let Some(id) = parse_identity(&text)
-    {
-        return id;
+    let (id, changed) = identity_from(&read("identity").unwrap_or_default());
+    if changed {
+        let _ = save_identity(&id);
     }
-    let id = Identity::random();
-    let _ = save_identity(&id);
     id
+}
+
+/// Identity from the file's text, and whether it is new (must be saved).
+fn identity_from(text: &str) -> (Identity, bool) {
+    if let Some(rest) = text.strip_prefix("v2 ")
+        && let Some(id) = parse_identity(rest)
+    {
+        return (id, false);
+    }
+    let mut id = Identity::random();
+    if let Some(old) = parse_identity(text) {
+        id.id = old.id;
+    }
+    (id, true)
 }
 
 pub fn save_identity(id: &Identity) -> Result<()> {
     let hex: String = id.secret.iter().map(|b| format!("{b:02x}")).collect();
-    write("identity", &format!("{} {hex}\n", id.id))
+    write("identity", &format!("v2 {} {hex}\n", id.id))
 }
 
 fn parse_identity(text: &str) -> Option<Identity> {
-    let (id, hex) = text.split_once(' ')?;
+    let (id, hex) = text.trim().split_once(' ')?;
     let mut secret = [0u8; 32];
     if hex.len() != 64 {
         return None;
@@ -118,9 +133,20 @@ mod tests {
         let hex: String = id.secret.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             parse_identity(format!("{} {hex}\n", id.id).trim()),
-            Some(id)
+            Some(id.clone())
         );
         assert_eq!(parse_identity("garbage"), None);
+
+        // Current file: used as is.
+        let v2 = format!("v2 {} {hex}\n", id.id);
+        assert_eq!(identity_from(&v2), (id.clone(), false));
+        // Old file (its secret went to the server): same ID, new secret.
+        let (new, changed) = identity_from(&format!("{} {hex}\n", id.id));
+        assert!(changed);
+        assert_eq!(new.id, id.id);
+        assert_ne!(new.secret, id.secret);
+        // Nothing yet: a fresh identity.
+        assert!(identity_from("").1);
     }
 
     #[test]

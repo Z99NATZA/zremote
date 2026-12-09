@@ -22,7 +22,8 @@
 
 ### Identity ของเครื่อง
 
-- ไฟล์ `identity` ใน config dir (`~/.config/zremote/`, Windows `%APPDATA%\zremote\`): `ID secret_hex`
+- ไฟล์ `identity` ใน config dir (`~/.config/zremote/`, Windows `%APPDATA%\zremote\`): `v2 ID secret_hex`
+- ไฟล์จากรุ่นก่อน (ไม่มี `v2`) ได้ **secret ใหม่** แต่ ID เดิม เพราะรุ่นก่อนส่ง secret ตรงๆ ให้ server ซึ่งตอนนี้ secret คือ private key
 - `secret` 32 byte ให้ค่า 2 อย่าง:
   - **device key** = Ed25519 ที่ใช้ `secret` เป็น seed → ใช้พิสูจน์ว่าเป็นเครื่องเดิมกับเครื่องที่จำไว้
   - **server token** = `SHA-256("zremote/server-token" ‖ secret)` → ใช้จอง ID กับ rendezvous server; server ไม่เห็น secret จึงปลอมเป็นเครื่องนี้ไม่ได้
@@ -35,8 +36,9 @@
 2. **ที่อยู่ล่าสุด** ของเครื่องที่จำไว้ (เผื่อ Wi-Fi บล็อก broadcast)
 3. **rendezvous server** (hole punching → relay) ถ้าตั้งค่าไว้ — ดู [server.md](server.md)
 
-- ถ้าที่อยู่ไหนเป็นเครื่องอื่น (ID หรือ key ไม่ตรง → `WrongDevice`) หรือต่อไม่ติด ข้ามไปทางถัดไป โดย client หยุดก่อนพิสูจน์อะไร (ไม่เสีย PIN)
-- คำตอบ discovery ไม่ได้รับความเชื่อใจ: ใครตอบปลอมก็ผ่าน handshake ไม่ได้
+- คำตอบ discovery ไม่ได้รับความเชื่อใจ (ใครก็ตอบแทน ID ไหนก็ได้): ที่อยู่ใน LAN / ที่อยู่ล่าสุดที่ใช้ไม่ได้**ด้วยเหตุผลใดก็ตาม** (เครื่องอื่น, auth ไม่ผ่าน, เงียบ) → ข้ามไปทางถัดไป และ server เป็นทางสุดท้ายเสมอ → เครื่องปลอมใน LAN ทำให้ต่อไม่ได้ไม่ได้ (มี end-to-end test)
+- ลองที่อยู่จาก LAN ไม่เกิน 4 ที่ แต่ละที่ connect ≤ 2 s + handshake ≤ 4 s
+- ถ้า Hello ของปลายทางมี ID/key ไม่ตรง (`WrongDevice`) client หยุดก่อนพิสูจน์อะไร (ไม่เสีย PIN)
 - host ที่เปิด port 21119 ไม่ได้ (มี zremote อีกตัวใช้อยู่) จะเตือนใน log และยังรับการต่อด้วย IP ได้ตามปกติ
 
 ### Handshake
@@ -62,7 +64,8 @@ ID <TAB> device key hex <TAB> trusted 0|1 <TAB> ที่อยู่ล่า�
 - host: client ใช้ PIN ของเราสำเร็จ → จำ + `trusted = 1`
 - client: ต่อด้วย PIN สำเร็จ → จำ host; `trusted = 1` เฉพาะเมื่อติ๊ก "ให้ปลายทางต่อกลับมาได้" (ไม่ติ๊ก = คงค่าเดิม ไม่ถอนสิทธิ์ที่เคยให้)
 - ต่อด้วย key สำเร็จ → อัปเดตชื่อและที่อยู่ ไม่เปลี่ยน `trusted`
-- ID เดิมแต่ key ใหม่ = เครื่องใหม่ (เริ่ม `trusted = 0`)
+- **ID ที่จำไว้แล้วแต่มาพร้อม key อื่น → ไม่จำ และไม่แก้รายการเดิม** (ID เป็นแค่สิ่งที่อีกฝั่งอ้าง: กันคนที่เคยได้ PIN ครั้งเดียวมาอ้าง ID ของเครื่องอื่นในรายการเพื่อสวมรอย) — ถ้าเครื่องนั้นลงใหม่จริง ให้กดลบรายการเก่าก่อนแล้วต่อด้วย PIN
+- GUI กับ `zremote host` / `connect` รันพร้อมกันได้: อ่านไฟล์ใหม่เมื่อ mtime เปลี่ยน และอ่านใหม่ก่อนเขียนทุกครั้ง → การลบในโปรเซสหนึ่งไม่ถูกอีกโปรเซสเขียนทับกลับ
 - ที่อยู่ล่าสุดเก็บเฉพาะเมื่อต่อตรง (ไม่เก็บ address ของ relay)
 
 ### จุดที่ควรรู้ด้านความปลอดภัย
@@ -71,16 +74,18 @@ ID <TAB> device key hex <TAB> trusted 0|1 <TAB> ที่อยู่ล่า�
 - ใครได้ไฟล์ `identity` ของเครื่องไป = สวมรอยเครื่องนั้นได้ (เหมือน SSH private key)
 - device key ส่งในเน็ตแบบเปิด (เป็น public key) การรู้ key อย่างเดียวผ่านไม่ได้ ต้องเซ็นได้ด้วย (มี test)
 - ผิดลายเซ็นนับเป็นความผิดใน `AuthLimiter` เหมือน PIN ผิด
+- เครื่องที่จำไว้ (โหมด Key + host เชื่อใจ) **ไม่ถูก lock** จากการเดา PIN ของคนอื่น — เดา PIN ถล่มก็กันเครื่องของเราไม่ได้
 
 ### สถานะ ● / ○ ในรายการ
 
-- thread `presence` (`zremote-client`) ถาม LAN ทุก 4 s (รอ 600 ms) และถาม server ด้วย `Status { ids }` ทุก 15 s (ถ้าตั้งค่า server)
+- thread `presence` (`zremote-client`) ถาม LAN ทุก 4 s (รอ 600 ms) และถาม server ด้วย `Status { ids }` ทุก 30 s (ถ้าตั้งค่า server)
 - หยุดถามระหว่างมี session
 - ● = ตอบใน LAN หรือ server บอกว่า online, ○ = ไม่พบ
 
 ### ทดสอบ
 
-- `cargo test -p zremote-net` — PIN แล้วใช้ key ได้, key ที่ไม่เชื่อใจ → `NotTrusted`, ที่อยู่ผิดเครื่อง → `WrongDevice`, ขโมย public key อย่างเดียวไม่ผ่าน, discovery ตอบเฉพาะ ID ตัวเอง
+- `cargo test -p zremote-net` — PIN แล้วใช้ key ได้, key ที่ไม่เชื่อใจ → `NotTrusted`, ที่อยู่ผิดเครื่อง → `WrongDevice`, ขโมย public key อย่างเดียวไม่ผ่าน, ถูก lock จากการเดา PIN แล้วเครื่องที่จำไว้ยังเข้าได้, discovery ตอบเฉพาะ ID ตัวเอง
+- `cargo test -p zremote-app` — ID เดิม key อื่นไม่ทับรายการ, 2 โปรเซสบนไฟล์เดียว, ไฟล์ identity รุ่นเก่าได้ secret ใหม่
 - `cargo test -p zremote-server` — `Status` บอก ID ที่ online
-- end-to-end (2–3 "เครื่อง" บนเครื่องเดียว แยก config dir และ discovery port, Xvfb): ต่อด้วย ID ผ่าน LAN, ต่อซ้ำไม่ใช้ PIN, remote กลับ, ปฏิเสธเมื่อไม่ได้อนุญาต, ลบแล้วถูกปฏิเสธ, ต่อผ่าน server เมื่อ LAN ไม่เห็น — ผ่านทั้งหมด
+- end-to-end (2–3 "เครื่อง" บนเครื่องเดียว แยก config dir และ discovery port, Xvfb): ต่อด้วย ID ผ่าน LAN, ต่อซ้ำไม่ใช้ PIN, remote กลับ, ปฏิเสธเมื่อไม่ได้อนุญาต, ลบแล้วถูกปฏิเสธ, ต่อผ่าน server เมื่อ LAN ไม่เห็น, เครื่องปลอมใน LAN อ้าง ID เดียวกันแล้วยังต่อเครื่องจริงผ่าน server ได้ — ผ่านทั้งหมด
 - `ZREMOTE_DISCOVERY_PORT` เปลี่ยน port ได้ (ใช้ทดสอบหลาย host บนเครื่องเดียว; `cargo xtask` ตั้งเป็น 0 + config dir แยกใน `target/xtask-config`)

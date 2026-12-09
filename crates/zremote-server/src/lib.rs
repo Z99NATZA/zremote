@@ -23,8 +23,9 @@ const REGISTERS_PER_MINUTE: usize = 10;
 const RELAY_IDLE: Duration = Duration::from_secs(60);
 /// Connect requests per client IP per minute (stops ID scanning).
 const CONNECTS_PER_MINUTE: usize = 20;
-/// Status (presence) requests per IP per minute.
-const STATUS_PER_MINUTE: usize = 30;
+/// IDs asked about in `Status` per IP per minute (each ID counts, so presence cannot be used
+/// to scan IDs much faster than `Connect`). Enough for ~60 remembered devices every 30 s.
+const STATUS_IDS_PER_MINUTE: usize = 128;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -68,12 +69,23 @@ fn over_limit(
     max: usize,
     now: Instant,
 ) -> bool {
+    over_limit_n(map, ip, max, 1, now)
+}
+
+/// Like [`over_limit`], for a request that costs `n` units.
+fn over_limit_n(
+    map: &mut HashMap<IpAddr, Vec<Instant>>,
+    ip: IpAddr,
+    max: usize,
+    n: usize,
+    now: Instant,
+) -> bool {
     let recent = map.entry(ip).or_default();
     recent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
-    if recent.len() >= max {
+    if recent.len() + n > max {
         return true;
     }
-    recent.push(now);
+    recent.extend(std::iter::repeat_n(now, n));
     false
 }
 
@@ -233,7 +245,7 @@ fn handle(
         }
         ToServer::Status { ids } => {
             if ids.len() > signal::MAX_STATUS_IDS
-                || over_limit(&mut st.statuses, peer_ip, STATUS_PER_MINUTE, now)
+                || over_limit_n(&mut st.statuses, peer_ip, STATUS_IDS_PER_MINUTE, ids.len(), now)
             {
                 return Some(FromServer::SlowDown { retry_after_s: 60 });
             }

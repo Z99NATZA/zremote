@@ -10,11 +10,19 @@ use zremote_proto::discovery::{self, Discovery, MAX_IDS};
 const RESEND: Duration = Duration::from_millis(200);
 
 /// Host side: answer queries for our ID. `me()` gives the current (ID, listen port).
-/// Returns only if the socket fails.
+/// Runs forever: receive errors (e.g. Windows reports an ICMP "port unreachable" from an
+/// earlier reply as WSAECONNRESET) are skipped, never fatal.
 pub async fn respond(sock: UdpSocket, me: impl Fn() -> (u64, u16)) -> std::io::Result<()> {
     let mut buf = [0u8; 1500];
     loop {
-        let (n, from) = sock.recv_from(&mut buf).await?;
+        let (n, from) = match sock.recv_from(&mut buf).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!("discovery receive: {e}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+        };
         if let Some(Discovery::Query { ids }) = discovery::decode(&buf[..n]) {
             let (id, port) = me();
             if ids.contains(&id) {

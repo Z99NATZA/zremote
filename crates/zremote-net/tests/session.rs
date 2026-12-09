@@ -314,3 +314,41 @@ async fn stolen_public_key_is_not_enough() {
     );
     assert!(host.await.unwrap().is_err());
 }
+
+/// PIN guessing locks out guessers, but not a remembered device (it needs no PIN).
+#[tokio::test(flavor = "multi_thread")]
+async fn lockout_does_not_block_remembered_device() {
+    let server = server_endpoint(localhost()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let trust = Arc::new(ListTrust::default());
+    trust.0.lock().unwrap().push(CLIENT_ID.public_key());
+    let host = tokio::spawn(async move {
+        let limiter = AuthLimiter::new();
+        for _ in 0..6 {
+            let conn = server.accept().await.unwrap().await.unwrap();
+            if host_handshake(&conn, host_me(), "111111", &*trust, &limiter)
+                .await
+                .is_ok()
+            {
+                conn.closed().await;
+            }
+        }
+    });
+    let ep = client_endpoint().unwrap();
+    let mut last = None;
+    for _ in 0..5 {
+        let conn = connect(&ep, addr).await.unwrap();
+        last = client_handshake(&conn, client_me(), &pin("999999"), None)
+            .await
+            .err()
+            .map(|e| e.to_string());
+    }
+    assert!(last.unwrap().contains("RateLimited"), "guesser is locked out");
+    let conn = connect(&ep, addr).await.unwrap();
+    let key = ClientAuth::Key(HOST_ID.public_key());
+    client_handshake(&conn, client_me(), &key, Some(HOST_ID.id))
+        .await
+        .expect("remembered device still gets in");
+    conn.close(0u32.into(), b"done");
+    host.await.unwrap();
+}

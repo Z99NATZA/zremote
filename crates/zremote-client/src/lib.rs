@@ -29,6 +29,10 @@ use zremote_proto::{Control, DeviceInfo, InputEvent, VideoHeader, clock};
 
 /// How long to wait for LAN answers when connecting by ID.
 const LAN_WAIT: Duration = Duration::from_millis(500);
+/// At most this many LAN / last-known addresses are tried before the server.
+const MAX_LAN_CANDIDATES: usize = 4;
+/// Handshake time limit at a LAN address (a real host answers in milliseconds).
+const LAN_HANDSHAKE: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Debug)]
 pub struct ClientConfig {
@@ -399,26 +403,30 @@ async fn open(config: &ClientConfig, shared: &Shared) -> Result<Opened, NetError
                 zremote_net::discovery::find(&[id], config.discovery_port, LAN_WAIT, true).await;
             let mut candidates: Vec<SocketAddr> = found.get(&id).cloned().unwrap_or_default();
             candidates.extend(last_addr.filter(|a| !candidates.contains(a)));
+            // LAN answers are unauthenticated: anyone can answer for any ID. Any failure at
+            // one of these addresses just moves on, so a fake answer cannot block the server
+            // path; and only a few are tried, each briefly.
+            candidates.truncate(MAX_LAN_CANDIDATES);
+            // A device that answered and refused (or failed auth) explains more than a
+            // network error at another address.
+            let mut refusal = None;
             for addr in candidates {
-                let Ok((ep, conn)) = connect_direct(addr, Duration::from_secs(3)).await else {
-                    tracing::debug!(%addr, "no answer");
-                    continue;
-                };
-                match zremote_net::client_handshake(&conn, me, &config.auth, Some(id)).await {
-                    Ok(auth) => return Ok((ep, conn, auth, Some(addr))),
-                    // Someone else's machine now, or the network dropped: try the next way.
-                    Err(e @ (NetError::WrongDevice | NetError::Connection(_) | NetError::Read(_)
-                    | NetError::Write(_) | NetError::Closed)) => {
+                match try_candidate(addr, me, &config.auth, id).await {
+                    Ok((ep, conn, auth)) => return Ok((ep, conn, auth, Some(addr))),
+                    Err(e) => {
                         tracing::debug!(%addr, "not usable: {e}");
-                        conn.close(0u32.into(), b"wrong device");
+                        if refusal.is_none()
+                            && matches!(e, NetError::Auth(_) | NetError::HostNotAuthentic)
+                        {
+                            refusal = Some(e);
+                        }
                     }
-                    Err(e) => return Err(e),
                 }
             }
             let Some(server) = server else {
-                return Err(NetError::Protocol(
-                    "ไม่พบเครื่องนี้ในวง LAN (ยังไม่ได้ตั้งค่า server)".into(),
-                ));
+                return Err(refusal.unwrap_or_else(|| {
+                    NetError::Protocol("ไม่พบเครื่องนี้ในวง LAN (ยังไม่ได้ตั้งค่า server)".into())
+                }));
             };
             let try_direct = std::env::var_os("ZREMOTE_FORCE_RELAY").is_none();
             let (ep, conn, relayed) =
@@ -426,6 +434,29 @@ async fn open(config: &ClientConfig, shared: &Shared) -> Result<Opened, NetError
             shared.stats.set_relayed(relayed);
             let auth = zremote_net::client_handshake(&conn, me, &config.auth, Some(id)).await?;
             Ok((ep, conn, auth, None))
+        }
+    }
+}
+
+/// Connect + authenticate at one LAN / last-known address, with short timeouts.
+async fn try_candidate(
+    addr: SocketAddr,
+    me: Me<'_>,
+    auth: &ClientAuth,
+    id: u64,
+) -> Result<(Endpoint, Connection, Authenticated), NetError> {
+    let (ep, conn) = connect_direct(addr, Duration::from_secs(2)).await?;
+    let result = tokio::time::timeout(
+        LAN_HANDSHAKE,
+        zremote_net::client_handshake(&conn, me, auth, Some(id)),
+    )
+    .await
+    .unwrap_or_else(|_| Err(NetError::Protocol("handshake timed out".into())));
+    match result {
+        Ok(a) => Ok((ep, conn, a)),
+        Err(e) => {
+            conn.close(0u32.into(), b"not this one");
+            Err(e)
         }
     }
 }
