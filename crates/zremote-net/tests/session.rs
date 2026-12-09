@@ -259,7 +259,14 @@ async fn remembered_device_connects_with_key() {
     // 4. Expecting another device at this address: the client stops before proving anything.
     let conn = connect(&ep, addr).await.unwrap();
     let other = Identity::random();
-    match client_handshake(&conn, client_me(), &ClientAuth::Key(other.public_key()), None).await {
+    match client_handshake(
+        &conn,
+        client_me(),
+        &ClientAuth::Key(other.public_key()),
+        None,
+    )
+    .await
+    {
         Err(NetError::WrongDevice) => {}
         other => panic!("expected WrongDevice, got {:?}", other.map(|_| ())),
     }
@@ -343,7 +350,10 @@ async fn lockout_does_not_block_remembered_device() {
             .err()
             .map(|e| e.to_string());
     }
-    assert!(last.unwrap().contains("RateLimited"), "guesser is locked out");
+    assert!(
+        last.unwrap().contains("RateLimited"),
+        "guesser is locked out"
+    );
     let conn = connect(&ep, addr).await.unwrap();
     let key = ClientAuth::Key(HOST_ID.public_key());
     client_handshake(&conn, client_me(), &key, Some(HOST_ID.id))

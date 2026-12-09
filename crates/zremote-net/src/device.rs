@@ -69,7 +69,9 @@ impl Identity {
 }
 
 pub fn verify(key: &[u8; 32], msg: &[u8], sig: &[u8]) -> bool {
-    UnparsedPublicKey::new(&ED25519, key).verify(msg, sig).is_ok()
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(msg, sig)
+        .is_ok()
 }
 
 /// A random 9-digit ID.

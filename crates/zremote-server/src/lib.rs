@@ -245,7 +245,13 @@ fn handle(
         }
         ToServer::Status { ids } => {
             if ids.len() > signal::MAX_STATUS_IDS
-                || over_limit_n(&mut st.statuses, peer_ip, STATUS_IDS_PER_MINUTE, ids.len(), now)
+                || over_limit_n(
+                    &mut st.statuses,
+                    peer_ip,
+                    STATUS_IDS_PER_MINUTE,
+                    ids.len(),
+                    now,
+                )
             {
                 return Some(FromServer::SlowDown { retry_after_s: 60 });
             }

@@ -85,16 +85,20 @@ impl Home {
             big_value(ui, "PIN", v.my_pin);
         });
         if let Some(ip) = &self.local_ip {
-            ui.label(RichText::new(format!("IP {ip}")).small().color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(format!("IP {ip}"))
+                    .small()
+                    .color(theme::TEXT_MUTED),
+            );
         }
         match v.host {
             HostState::Connected { peer_name, .. } => {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("กำลังถูกควบคุมโดย {peer_name}"))
-                            .color(theme::PRIMARY),
+                        RichText::new(format!("กำลังถูกควบคุมโดย {peer_name}")).color(theme::PRIMARY),
                     );
-                    if ui.add(theme::danger_button("ตัดการเชื่อมต่อ")).clicked() {
+                    if ui.add(theme::danger_button("ตัดการเชื่อมต่อ")).clicked()
+                    {
                         *action = Some(HomeAction::KickController);
                     }
                 });

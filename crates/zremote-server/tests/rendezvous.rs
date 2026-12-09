@@ -102,7 +102,9 @@ async fn status_reports_online_ids() {
         .await
         .expect("host registered")
         .unwrap();
-    let online = rendezvous::status(server, &[id, 123_456_789]).await.unwrap();
+    let online = rendezvous::status(server, &[id, 123_456_789])
+        .await
+        .unwrap();
     assert_eq!(online, vec![id]);
 }
 

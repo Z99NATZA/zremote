@@ -12,9 +12,14 @@ pub const MAX_IDS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Discovery {
-    Query { ids: Vec<u64> },
+    Query {
+        ids: Vec<u64>,
+    },
     /// "I am `id`, my host side listens on `port` at the address this came from."
-    Here { id: u64, port: u16 },
+    Here {
+        id: u64,
+        port: u16,
+    },
 }
 
 pub fn encode(msg: &Discovery) -> Vec<u8> {

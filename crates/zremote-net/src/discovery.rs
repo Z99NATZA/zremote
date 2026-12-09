@@ -101,7 +101,8 @@ pub async fn find(
             next_send = Instant::now() + RESEND;
         }
         let until = next_send.min(deadline);
-        let Ok(Ok((n, from))) = tokio::time::timeout_at(until.into(), sock.recv_from(&mut buf)).await
+        let Ok(Ok((n, from))) =
+            tokio::time::timeout_at(until.into(), sock.recv_from(&mut buf)).await
         else {
             continue;
         };

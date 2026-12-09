@@ -161,11 +161,7 @@ impl Trust for PeerStore {
 
 /// One line, no tabs, not too long.
 fn clean_name(name: &str) -> String {
-    let n: String = name
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(64)
-        .collect();
+    let n: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
     if n.trim().is_empty() {
         "?".into()
     } else {
@@ -274,7 +270,10 @@ mod tests {
         assert!(!cli.allows(&x), "cli sees the removal");
         std::thread::sleep(std::time::Duration::from_millis(20));
         cli.remember(&y, "y", None, true);
-        assert!(!gui.allows(&x) && gui.allows(&y), "removal not undone by cli's save");
+        assert!(
+            !gui.allows(&x) && gui.allows(&y),
+            "removal not undone by cli's save"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -290,7 +289,10 @@ mod tests {
         let mut back = parse_line(format_line(&p).trim_end()).unwrap();
         back.name = clean_name(&back.name);
         assert_eq!(back.name, "desk top");
-        assert_eq!((back.id, back.key, back.trusted, back.addr), (p.id, p.key, p.trusted, p.addr));
+        assert_eq!(
+            (back.id, back.key, back.trusted, back.addr),
+            (p.id, p.key, p.trusted, p.addr)
+        );
         assert_eq!(parse_line("garbage"), None);
     }
 }

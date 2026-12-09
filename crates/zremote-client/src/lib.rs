@@ -22,7 +22,9 @@ use tokio::sync::mpsc as tmpsc;
 pub use zremote_codec as codec;
 pub use zremote_net::ClientAuth;
 use zremote_net::rendezvous::ServerAddrs;
-use zremote_net::{Authenticated, Connection, Endpoint, FramedSend, Identity, Me, NetError, VideoRecv};
+use zremote_net::{
+    Authenticated, Connection, Endpoint, FramedSend, Identity, Me, NetError, VideoRecv,
+};
 use zremote_proto::message::AuthError;
 use zremote_proto::slot::Latest;
 use zremote_proto::{Control, DeviceInfo, InputEvent, VideoHeader, clock};
@@ -230,6 +232,8 @@ fn describe(e: &NetError) -> String {
             }
         }
         NetError::Connect(_) => "ที่อยู่ไม่ถูกต้อง".into(),
+        // Our own messages are already written for the user.
+        NetError::Protocol(m) => m.clone(),
         other => other.to_string(),
     }
 }
@@ -425,7 +429,9 @@ async fn open(config: &ClientConfig, shared: &Shared) -> Result<Opened, NetError
             }
             let Some(server) = server else {
                 return Err(refusal.unwrap_or_else(|| {
-                    NetError::Protocol("ไม่พบเครื่องนี้ในวง LAN (ยังไม่ได้ตั้งค่า server)".into())
+                    NetError::Protocol(
+                        "ไม่พบเครื่องนี้ในวง LAN และยังไม่ได้ตั้งค่า server สำหรับต่อผ่าน internet".into(),
+                    )
                 }));
             };
             let try_direct = std::env::var_os("ZREMOTE_FORCE_RELAY").is_none();

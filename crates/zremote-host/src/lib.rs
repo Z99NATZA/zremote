@@ -194,12 +194,12 @@ async fn serve(
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), NetError> {
     let endpoint = zremote_net::server_endpoint(config.listen).map_err(|e| match e {
-        NetError::Io(io) if io.kind() == std::io::ErrorKind::AddrInUse => NetError::Protocol(
-            format!(
+        NetError::Io(io) if io.kind() == std::io::ErrorKind::AddrInUse => {
+            NetError::Protocol(format!(
                 "port {} ถูกใช้อยู่ (เปิด zremote ซ้ำหรือเปล่า)",
                 config.listen.port()
-            ),
-        ),
+            ))
+        }
         e => e,
     })?;
     let addr = endpoint.local_addr()?;
@@ -259,7 +259,11 @@ async fn serve(
     // and then stalls cannot hold up anyone else. Only authenticated peers reach the loop below.
     let (authed_tx, mut authed_rx) = mpsc::channel::<(Connection, Authenticated)>(4);
     {
-        let (pin, name, trust) = (config.pin.clone(), config.name.clone(), config.trust.clone());
+        let (pin, name, trust) = (
+            config.pin.clone(),
+            config.name.clone(),
+            config.trust.clone(),
+        );
         let limiter = Arc::new(limiter);
         let in_progress: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::default();
         let shared = shared.clone();
@@ -279,7 +283,11 @@ async fn serve(
                 let (pin, name, limiter) = (pin.clone(), name.clone(), limiter.clone());
                 let (authed_tx, in_progress) = (authed_tx.clone(), in_progress.clone());
                 let trust = trust.clone();
-                let identity = shared.identity.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let identity = shared
+                    .identity
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 let port = shared.port.load(Ordering::SeqCst);
                 tokio::spawn(async move {
                     let peer = conn.remote_address();
@@ -291,7 +299,8 @@ async fn serve(
                     match zremote_net::host_handshake(&conn, me, &pin, &*trust, &limiter).await {
                         Ok(auth) => {
                             // Where its host side listens, if it reached us directly.
-                            let back = (!via_server).then(|| SocketAddr::new(peer.ip(), auth.peer.port));
+                            let back =
+                                (!via_server).then(|| SocketAddr::new(peer.ip(), auth.peer.port));
                             trust.remember(&auth.peer, &auth.peer_name, back, auth.by_pin);
                             let _ = authed_tx.send((conn, auth)).await;
                         }

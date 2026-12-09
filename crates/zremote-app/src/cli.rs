@@ -155,7 +155,10 @@ pub fn host(args: &Args) -> Result<()> {
         if host.online() {
             let identity = host.identity();
             let _ = crate::config::save_identity(&identity);
-            println!("online, ID {}", zremote_proto::signal::format_id(identity.id));
+            println!(
+                "online, ID {}",
+                zremote_proto::signal::format_id(identity.id)
+            );
         } else {
             eprintln!("rendezvous server not reachable yet; retrying in the background");
         }
