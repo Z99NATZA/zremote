@@ -125,8 +125,14 @@ mod tests {
     fn control_roundtrip_and_partial_reads() {
         let msgs = vec![
             Control::Hello {
-                version: 1,
+                version: 2,
                 peer_name: "ทดสอบ".into(),
+                device: crate::DeviceInfo {
+                    id: 123_456_789,
+                    key: [9; 32],
+                    port: 21118,
+                },
+                auth: crate::AuthMode::Key,
             },
             Control::Ping { client_us: 42 },
             Control::RequestKeyframe,

@@ -23,6 +23,8 @@ const REGISTERS_PER_MINUTE: usize = 10;
 const RELAY_IDLE: Duration = Duration::from_secs(60);
 /// Connect requests per client IP per minute (stops ID scanning).
 const CONNECTS_PER_MINUTE: usize = 20;
+/// Status (presence) requests per IP per minute.
+const STATUS_PER_MINUTE: usize = 30;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -43,6 +45,7 @@ struct State {
     relay: HashMap<SocketAddr, (SocketAddr, Instant)>,
     connects: HashMap<IpAddr, Vec<Instant>>,
     registers: HashMap<IpAddr, Vec<Instant>>,
+    statuses: HashMap<IpAddr, Vec<Instant>>,
 }
 
 struct HostEntry {
@@ -228,6 +231,18 @@ fn handle(
             );
             Some(FromServer::Introduced)
         }
+        ToServer::Status { ids } => {
+            if ids.len() > signal::MAX_STATUS_IDS
+                || over_limit(&mut st.statuses, peer_ip, STATUS_PER_MINUTE, now)
+            {
+                return Some(FromServer::SlowDown { retry_after_s: 60 });
+            }
+            let online = ids
+                .into_iter()
+                .filter(|id| st.hosts.get(id).is_some_and(HostEntry::online))
+                .collect();
+            Some(FromServer::Status { online })
+        }
     }
 }
 
@@ -308,7 +323,7 @@ fn collect_garbage(state: &Shared) {
     st.relay
         .retain(|_, (_, last)| now.duration_since(*last) < RELAY_IDLE);
     let st = &mut *st;
-    for limits in [&mut st.connects, &mut st.registers] {
+    for limits in [&mut st.connects, &mut st.registers, &mut st.statuses] {
         limits.retain(|_, v| {
             v.iter()
                 .any(|t| now.duration_since(*t) < Duration::from_secs(60))

@@ -142,7 +142,7 @@ fn run_scene(bin: &std::path::Path, scene: Scene, seconds: u64) -> Result<SceneR
     std::thread::sleep(Duration::from_millis(300));
 
     let port = free_port()?;
-    let mut host = Command::new(bin)
+    let mut host = crate::tools::isolate(&mut Command::new(bin))
         .args([
             "host",
             "--listen",
@@ -167,7 +167,7 @@ fn run_scene(bin: &std::path::Path, scene: Scene, seconds: u64) -> Result<SceneR
 
     let cpu0 = proc_cpu_s(host.id())?;
     let t0 = Instant::now();
-    let mut client = Command::new(bin)
+    let mut client = crate::tools::isolate(&mut Command::new(bin))
         .args(["connect", &format!("127.0.0.1:{port}"), "--pin", PIN])
         .args(["--seconds", &seconds.to_string(), "--json", "--measure"])
         .env("ZREMOTE_LOG", "warn")

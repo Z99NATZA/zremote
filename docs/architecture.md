@@ -30,10 +30,10 @@
 | `zremote-input` | `InputInjector`: SendInput, XTest, portal RemoteDesktop · `Held` กัน key ค้าง · keymap HID → evdev / scancode |
 | `zremote-portal` | session xdg-desktop-portal เดียวที่ capture กับ input ใช้ร่วมกัน (เก็บ restore token) |
 | `zremote-codec` | `VideoEncoder` / `VideoDecoder` (openh264) + แปลงสี SIMD (yuvutils-rs) |
-| `zremote-net` | QUIC (quinn), TLS, PIN PAKE (SPAKE2), framing บน stream, rendezvous client |
+| `zremote-net` | QUIC (quinn), TLS, PIN PAKE (SPAKE2), device key (Ed25519), LAN discovery, framing บน stream, rendezvous client |
 | `zremote-host` | pipeline ฝั่ง host + รับ connection จาก LAN และจาก ID |
-| `zremote-client` | pipeline ฝั่ง client (UI-agnostic, iOS reuse ได้) |
-| `zremote-app` | UI (winit + glutin + egui_glow), CLI headless, config |
+| `zremote-client` | pipeline ฝั่ง client (UI-agnostic, iOS reuse ได้), หาเครื่องจาก ID, presence |
+| `zremote-app` | UI (winit + glutin + egui_glow), CLI headless, config, รายการเครื่องที่จำไว้ (`peers.rs` = `Trust` ของ host) |
 | `zremote-server` | rendezvous: ID registry, hole punching, relay UDP |
 | `xtask` | dev tasks (ไม่ถูก ship) |
 

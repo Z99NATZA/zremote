@@ -1,6 +1,7 @@
 //! Small persistent settings in the user's config dir:
-//! - `identity`: this machine's ID + secret for the rendezvous server
+//! - `identity`: this machine's ID + secret (device key seed), created on first run
 //! - `server`: rendezvous server address (`host` or `host:port`)
+//! - `peers`: remembered devices (see `peers.rs`)
 //!
 //! Linux: `$XDG_CONFIG_HOME/zremote` (or `~/.config/zremote`); Windows: `%APPDATA%\zremote`.
 
@@ -62,6 +63,14 @@ fn parse_identity(text: &str) -> Option<Identity> {
         id: id.parse().ok()?,
         secret,
     })
+}
+
+/// LAN discovery port: `ZREMOTE_DISCOVERY_PORT` (tests, two apps on one machine) or default.
+pub fn discovery_port() -> u16 {
+    std::env::var("ZREMOTE_DISCOVERY_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(zremote_proto::DISCOVERY_PORT)
 }
 
 /// Rendezvous server: `--server` flag, else `ZREMOTE_SERVER`, else the `server` file.

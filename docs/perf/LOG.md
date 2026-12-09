@@ -1,6 +1,6 @@
 # Perf / Footprint log
 
-## ล่าสุด (2026-12-08)
+## ล่าสุด (2026-12-09)
 
 เครื่อง: Ryzen 5 5600, Ubuntu 26.04, Rust 1.97.1 · host บน Xvfb 1920×1080 · client headless บน localhost
 
@@ -15,14 +15,14 @@
 | CPU host จอนิ่ง / ใช้งาน | ≤ 0.08 / ≤ 0.80 core | 0 / 0.16–0.31 | — | ✅ |
 | Bandwidth จอนิ่ง / ออฟฟิศ / วิดีโอ | ≤ 50 / 3000 / 8000 kbps | 0 / 11–900 / 5745 | — | ✅ |
 | RAM host / client (private) | ≤ 150 MB | ดู footprint | — | ✅ |
-| binary (Linux / Windows) | ≤ 15 MB | 12.1 / 8.7 MB | | ✅ |
+| binary (Linux / Windows) | ≤ 15 MB | 12.3 / 8.8 MB | | ✅ |
 | dependency | ≤ 250 | 224 | | ✅ |
 | เปิดแอปจนเห็นหน้าต่าง | ≤ 500 ms | 62 ms | | ✅ |
-| RAM แอปตอนว่าง (private) | ≤ 50 MB | 34 MB (+20 MB GL driver ของ Xvfb) | | ✅ |
+| RAM แอปตอนว่าง (private) | ≤ 50 MB | 35 MB (+20 MB GL driver ของ Xvfb) | | ✅ |
 | CPU ตอนว่าง | ~0 | 0 | | ✅ |
 | clean dist build | ≤ 180 s | 88 s | | ✅ |
 
-ยังไม่ได้วัด: Windows (ไม่มีเครื่อง), Wayland portal บน GNOME จริง, ข้าม NAT จริง, soak 8 ชั่วโมง
+ยังไม่ได้วัด: Windows (ไม่มีเครื่อง), perf บน Wayland จริง (ผู้ใช้ยืนยันว่าใช้งานได้ แต่ยังไม่ได้วัดตัวเลข), ข้าม NAT จริง, soak 8 ชั่วโมง
 
 ---
 
@@ -74,3 +74,9 @@
   3. จำนวนเฟรมบนสายคิดจาก RTT ต่ำสุด ไม่ใช่ RTT ปัจจุบัน (กันวงจรคิวยิ่งยาวยิ่งยอมให้ค้าง)
 - ผล: Wi-Fi แย่ ฉาก video ผ่าน 5/5 รอบ (ค้างสุด 110–181 ms, G2G p50 ~66 ms, ~29 fps), LAN ไม่ถอยหลัง
 - โปรไฟล์ใหม่ `slow` (3 Mbit): ภาพค้างผ่าน (≤ 108 ms) แต่ฉาก video G2G p50 ~150 ms เพราะเนื้อหาสุ่มทั้งจอบีบไม่ลงต่ำกว่าท่อ — ถ้าต้องการต่ำกว่านี้ต้องลดความละเอียดตามเน็ต (ยังไม่ทำ, scope ไม่มีเป้า latency ของท่อแคบ)
+
+### 2026-12-09 · ID ถาวร + จำเครื่อง + LAN discovery
+- perf LAN ทุกฉากยังผ่าน (video: G2G p50 25.9 ms, p95 36.5 ms, 29.9 fps) — ไม่กระทบ pipeline
+- binary 12.11 → 12.26 MB, dependency 224 เท่าเดิม (`ring` มีอยู่แล้วผ่าน rustls), Windows `.exe` 8.70 → 8.84 MB
+- เปิดแอป 62 ms, RAM ว่าง 35 MB, CPU ว่าง 0 (thread presence ถาม LAN ทุก 4 s ไม่ขึ้นใน CPU idle)
+- ต่อด้วย ID ใน LAN: ~90 ms (discovery + QUIC + handshake) · ผ่าน server เมื่อ LAN ไม่เจอ: + รอ LAN 0.5 s

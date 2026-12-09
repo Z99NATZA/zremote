@@ -22,11 +22,15 @@ use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId};
-use zremote_client::{ClientConfig, Session, SessionState, Target};
+use zremote_client::presence::Presence;
+use zremote_client::{ClientAuth, Session, SessionState, Target};
 use zremote_host::{Host, HostConfig};
-use zremote_net::rendezvous::{Identity, ServerAddrs};
+use zremote_net::Identity;
+use zremote_net::rendezvous::ServerAddrs;
 
-const HOME_SIZE: winit::dpi::LogicalSize<f64> = winit::dpi::LogicalSize::new(600.0, 380.0);
+use crate::peers::{Peer, PeerStore};
+
+const HOME_SIZE: winit::dpi::LogicalSize<f64> = winit::dpi::LogicalSize::new(620.0, 520.0);
 
 #[derive(Debug)]
 enum UserEvent {
@@ -38,13 +42,13 @@ enum UserEvent {
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
-/// `auto_connect`: connect to this address with this PIN as soon as the window is up.
-pub fn run(auto_connect: Option<(Target, String)>) -> Result<()> {
+/// `auto_connect`: connect here as soon as the window is up.
+pub fn run(auto_connect: Option<(Target, ClientAuth)>, peers: PeerStore) -> Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let proxy = Arc::new(Mutex::new(event_loop.create_proxy()));
-    let mut app = App::new(proxy);
-    if let Some((target, pin)) = auto_connect {
-        app.connect(target, pin);
+    let mut app = App::new(proxy, Arc::new(peers));
+    if let Some((target, auth)) = auto_connect {
+        app.connect(target, auth, false);
     }
     event_loop.run_app(&mut app)?;
     Ok(())
@@ -66,21 +70,40 @@ struct App {
     remote: Option<Remote>,
     repaint_at: Option<Instant>,
     server: Option<ServerAddrs>,
-    saved_identity: Option<Identity>,
+    saved_identity: Identity,
+    peers: Arc<PeerStore>,
+    /// `peers.list()` as of `peers_version`.
+    peer_list: Vec<Peer>,
+    peers_version: u64,
+    presence: Presence,
+    /// The session being opened: target ID (if by ID), "allow back" choice, remembered yet.
+    pending: Pending,
+}
+
+#[derive(Default)]
+struct Pending {
+    id: Option<u64>,
+    allow_back: bool,
+    remembered: bool,
 }
 
 impl App {
-    fn new(proxy: Arc<Mutex<EventLoopProxy<UserEvent>>>) -> Self {
+    fn new(proxy: Arc<Mutex<EventLoopProxy<UserEvent>>>, peers: Arc<PeerStore>) -> Self {
         let pin = zremote_net::generate_pin();
         let wake = waker(&proxy);
         let server = crate::config::server(None).unwrap_or_else(|e| {
             tracing::warn!("rendezvous server setting ignored: {e:#}");
             None
         });
+        let identity = crate::config::identity();
         let mut cfg = HostConfig::new(pin.clone());
-        let saved_identity = server.map(|_| crate::config::identity());
-        cfg.rendezvous = server.zip(saved_identity.clone());
+        cfg.identity = identity.clone();
+        cfg.server = server;
+        cfg.discovery_port = Some(crate::config::discovery_port());
+        cfg.trust = peers.clone();
         let host = Host::start(cfg, move || wake());
+        let wake = waker(&proxy);
+        let presence = Presence::start(server, crate::config::discovery_port(), move || wake());
         Self {
             proxy,
             gfx: None,
@@ -90,21 +113,39 @@ impl App {
             remote: None,
             repaint_at: None,
             server,
-            saved_identity,
+            saved_identity: identity,
+            peer_list: Vec::new(),
+            peers_version: u64::MAX,
+            peers,
+            presence,
+            pending: Pending::default(),
         }
     }
 
-    fn connect(&mut self, target: Target, pin: String) {
+    fn connect(&mut self, target: Target, auth: ClientAuth, allow_back: bool) {
         let wake = waker(&self.proxy);
-        let session = Session::connect(
-            ClientConfig {
-                target,
-                pin,
-                name: zremote_net::local_name(),
+        self.pending = Pending {
+            id: match target {
+                Target::Id { id, .. } => Some(id),
+                Target::Direct(_) => None,
             },
-            move || wake(),
-        );
+            allow_back,
+            remembered: false,
+        };
+        let config = crate::cli::client_config(target, auth, self.host.identity());
+        let session = Session::connect(config, move || wake());
         self.remote = Some(Remote::new(session));
+    }
+
+    /// Keep the remembered-device list and the presence watcher in step with the store.
+    fn refresh_peers(&mut self) {
+        let v = self.peers.version();
+        if v != self.peers_version {
+            self.peers_version = v;
+            self.peer_list = self.peers.list();
+            self.presence
+                .set_ids(self.peer_list.iter().map(|p| p.id).collect());
+        }
     }
 
     fn window(&self) -> Option<&Window> {
@@ -112,13 +153,18 @@ impl App {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        self.presence.set_paused(self.remote.is_some());
+        self.refresh_peers();
         let Some(gfx) = self.gfx.as_mut() else { return };
 
         // Leave the session view when the session ended.
         if let Some(r) = &self.remote
-            && let SessionState::Closed { reason } = r.session.state()
+            && let SessionState::Closed { reason, need_pin } = r.session.state()
         {
             self.home.error = reason;
+            if need_pin && let Some(id) = self.pending.id {
+                self.home.ask_pin(id);
+            }
             let mut r = self.remote.take().expect("checked");
             r.destroy(&mut gfx.egui.painter);
             gfx.win.window.set_maximized(false);
@@ -130,6 +176,10 @@ impl App {
             _ => None,
         };
         if let (Some(r), Some(_)) = (self.remote.as_mut(), &peer) {
+            if !self.pending.remembered {
+                self.pending.remembered = true;
+                crate::cli::remember(&self.peers, &r.session, self.pending.allow_back);
+            }
             r.upload(&gfx.gl, &mut gfx.egui.painter);
             if !r.maximized {
                 r.maximized = true;
@@ -138,26 +188,29 @@ impl App {
         }
 
         let host_state = self.host.state();
-        let my_id = self.host.id();
         // The server may hand us a new ID (old one taken): keep what it registered.
-        if let Some(identity) = self.host.identity()
-            && self.saved_identity.as_ref() != Some(&identity)
-        {
+        let identity = self.host.identity();
+        if self.saved_identity != identity {
             let _ = crate::config::save_identity(&identity);
-            self.saved_identity = Some(identity);
+            self.saved_identity = identity;
         }
-        let server = self.server;
         let connecting = self.remote.is_some() && peer.is_none();
         let mut home_action = None;
         let mut remote_action = None;
+        let presence = &self.presence;
+        let view = home::View {
+            host: &host_state,
+            my_id: self.saved_identity.id,
+            my_pin: &self.pin,
+            server: self.server,
+            peers: &self.peer_list,
+            online: &|id| presence.is_online(id),
+            connecting,
+        };
         gfx.egui
             .run(&gfx.win.window, |ui| match (&mut self.remote, &peer) {
                 (Some(r), Some(name)) => remote_action = r.ui(ui, name),
-                _ => {
-                    home_action =
-                        self.home
-                            .ui(ui, &host_state, my_id, server, &self.pin, connecting);
-                }
+                _ => home_action = self.home.ui(ui, &view),
             });
 
         // SAFETY: GL context is current on this thread.
@@ -174,8 +227,18 @@ impl App {
         gfx.win.swap_buffers();
         gfx.win.window.set_visible(true);
 
+        if home_action.is_some()
+            && let Some(w) = self.window()
+        {
+            w.request_redraw();
+        }
         match home_action {
-            Some(HomeAction::Connect { target, pin }) => self.connect(target, pin),
+            Some(HomeAction::Connect {
+                target,
+                auth,
+                allow_back,
+            }) => self.connect(target, auth, allow_back),
+            Some(HomeAction::Forget(id)) => self.peers.forget(id),
             Some(HomeAction::KickController) => self.host.disconnect(),
             None => {}
         }

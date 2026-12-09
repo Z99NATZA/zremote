@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use zremote_net::rendezvous::{self, Identity, ServerAddrs};
-use zremote_net::{AuthLimiter, client_handshake, host_handshake};
+use zremote_net::{AuthLimiter, ClientAuth, Me, NoTrust, client_handshake, host_handshake};
 
 async fn start_server() -> ServerAddrs {
     let r = zremote_server::start(zremote_server::Config {
@@ -26,6 +26,7 @@ fn spawn_host(server: ServerAddrs, pin: &'static str) -> tokio::sync::oneshot::R
     tokio::spawn(async move {
         let (in_tx, mut in_rx) = mpsc::channel(4);
         let mut identity = Identity::random();
+        let me = std::sync::Arc::new(identity.clone());
         let id_tx = std::sync::Mutex::new(Some(id_tx));
         tokio::spawn(async move {
             let _ = rendezvous::host_link(
@@ -42,12 +43,17 @@ fn spawn_host(server: ServerAddrs, pin: &'static str) -> tokio::sync::oneshot::R
         });
         let limiter = std::sync::Arc::new(AuthLimiter::new());
         while let Some(session) = in_rx.recv().await {
-            let limiter = limiter.clone();
+            let (limiter, me) = (limiter.clone(), me.clone());
             tokio::spawn(async move {
                 let conn = rendezvous::host_accept(server, session)
                     .await
                     .expect("host accept");
-                host_handshake(&conn, pin, "host", &limiter)
+                let me = Me {
+                    name: "host",
+                    identity: &me,
+                    port: 0,
+                };
+                host_handshake(&conn, me, pin, &NoTrust, &limiter)
                     .await
                     .expect("host handshake");
                 conn.closed().await;
@@ -75,12 +81,29 @@ async fn connect_by_id_direct_and_relayed() {
         .expect("connect timed out")
         .expect("connect");
         assert_eq!(relayed, !try_direct, "path");
-        let auth = client_handshake(&conn, "424242", "client")
+        let me = Identity::random();
+        let me = Me {
+            name: "client",
+            identity: &me,
+            port: 0,
+        };
+        let auth = client_handshake(&conn, me, &ClientAuth::Pin("424242".into()), Some(id))
             .await
             .expect("handshake");
         assert_eq!(auth.peer_name, "host");
         conn.close(0u32.into(), b"bye");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_reports_online_ids() {
+    let server = start_server().await;
+    let id = tokio::time::timeout(Duration::from_secs(5), spawn_host(server, "1"))
+        .await
+        .expect("host registered")
+        .unwrap();
+    let online = rendezvous::status(server, &[id, 123_456_789]).await.unwrap();
+    assert_eq!(online, vec![id]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

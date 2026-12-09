@@ -27,10 +27,12 @@
 - [x] ต่อผ่าน LAN ด้วย IP:port
 - [x] ต่อผ่านอินเทอร์เน็ตด้วย ID (มี server กลาง: rendezvous + hole punching + relay)
 - [x] Linux host รองรับ **ทั้ง X11 และ Wayland**
+- [x] ID ถาวรของเครื่อง (ใช้ได้ทั้ง LAN และ internet), จำเครื่องที่เคยต่อ, remote กลับโดยไม่ใช้ PIN (เพิ่ม 2026-12-09 — [devices.md](devices.md))
 
 ### นอก scope (ยังไม่ทำ อย่าเผลอทำ)
 - ส่งไฟล์, clipboard, เสียง, chat, หลายจอ, บันทึก session
-- Unattended access / รันเป็น Windows Service (ทำให้คุมหน้า UAC, หน้า login, Ctrl+Alt+Del ไม่ได้)
+- รันเป็น service / เปิดเองตอนบูต / รหัสผ่านถาวร (ทำให้คุมหน้า UAC, หน้า login, Ctrl+Alt+Del ไม่ได้) — เครื่องที่จำไว้ต่อได้โดยไม่ใช้ PIN แต่แอปต้องเปิดอยู่
+- หน้าต่างให้ปลายทางกดอนุญาต keyboard/mouse (วางแผนไว้รอบถัดไป)
 - iOS / Android / macOS
 - Hardware encoder (แค่**เตรียม trait ไว้**ให้เสียบทีหลัง)
 
@@ -258,6 +260,7 @@ Perf Report — รอบที่ N (เครื่อง: ..., เน็ต: 
 
 - ทุกการเชื่อมต่อเข้ารหัส (QUIC/TLS) และ relay ต้องอ่านข้อมูลไม่ได้ (E2E)
 - รหัสผ่าน/PIN สุ่มต่อ session และจำกัดจำนวนครั้งที่ใส่ผิด (กัน brute force)
+- เครื่องที่จำไว้เข้าได้โดยไม่ใช้ PIN → ต้องลบออกจากรายการได้เสมอ และลายเซ็น device key ผิดนับเป็นความผิดเหมือน PIN
 - host ต้องเห็นเสมอว่ามีคนกำลังคุมอยู่ และกดตัดการเชื่อมต่อได้ทันที
 
 ---
@@ -266,7 +269,8 @@ Perf Report — รอบที่ N (เครื่อง: ..., เน็ต: 
 
 - [ ] VPS สำหรับทดสอบข้ามอินเทอร์เน็ตจริง (Phase 3)
 - [ ] เครื่อง Windows จริง (หรือ VM) สำหรับรัน `zremote.exe` และยืนยันตัวเลข perf
-- [ ] ทดสอบ Wayland บน GNOME จริง (ต้องกดอนุญาตใน dialog ของ portal ครั้งแรก)
+- [x] ทดสอบ Wayland บน GNOME จริง — ผู้ใช้ทดสอบ 2 เครื่อง Ubuntu GNOME บน Wi-Fi เดียวกันแล้ว ดูจอและคุมได้ (2026-12-09)
+- [ ] ทดสอบ ID / จำเครื่อง / remote กลับ บน 2 เครื่องจริง (broadcast ผ่าน Wi-Fi จริง)
 - [ ] Soak test 8 ชั่วโมง (ทำแล้วแค่ 10 นาที: client RAM คงที่, host เพิ่มใน 4 นาทีแรกแล้วนิ่ง)
 - [ ] (ทางเลือก) ลดความละเอียดตามแบนด์วิดท์ สำหรับท่อที่แคบกว่าเนื้อหา (video บนท่อ 3 Mbit: G2G ~150 ms)
 
@@ -277,7 +281,8 @@ Perf Report — รอบที่ N (เครื่อง: ..., เน็ต: 
 | ส่วน | สถานะ | ทดสอบแล้วแค่ไหน |
 |---|---|---|
 | Windows host/client | build ได้ `zremote.exe` ไฟล์เดียว | compile + clippy สำหรับ Windows เท่านั้น **ยังไม่เคยรัน** |
-| Wayland portal (GNOME/KDE) | เขียนครบ | ส่วน PipeWire ทดสอบกับ node จริงแล้ว ส่วน portal (dialog, restore token, Notify*) ยังไม่ได้รัน |
+| Wayland portal (GNOME) | ใช้งานได้ | ผู้ใช้ทดสอบจริง 2 เครื่อง Ubuntu GNOME บน Wi-Fi (ดูจอ + คุม) · KDE ยังไม่ได้ลอง |
+| ID / จำเครื่อง / remote กลับ | เขียนครบ | end-to-end บนเครื่องเดียว (หลาย config dir + discovery port) ผ่านทั้งหมด · broadcast บน Wi-Fi จริงและปุ่มในรายการบน UI (คลิกจริง) ยังไม่ได้ทดสอบ |
 | ข้าม NAT จริง | เขียนครบ | hole punching + relay ทดสอบบน localhost (รวม PIN handshake) |
 | UI บนจอจริงที่มี GPU | ทดสอบบน Xvfb (llvmpipe) | ภาพ, คลิก, คีย์ (รวม Ctrl+Shift+C) ผ่าน end-to-end |
 

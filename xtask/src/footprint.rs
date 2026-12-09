@@ -157,7 +157,7 @@ fn measure_ui(exe: &std::path::Path) -> Result<UiNumbers> {
     let (conn, screen) = x11rb::connect(Some(&x.display))?;
     let root = conn.setup().roots[screen].root;
     let start = Instant::now();
-    let mut child = std::process::Command::new(exe)
+    let mut child = crate::tools::isolate(&mut std::process::Command::new(exe))
         .env("DISPLAY", &x.display)
         .env_remove("WAYLAND_DISPLAY")
         .env("ZREMOTE_LOG", "error")

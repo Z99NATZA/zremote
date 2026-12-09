@@ -9,6 +9,7 @@
 //! Must not depend on `zremote-host`, `zremote-capture` or `zremote-input`.
 
 pub mod marker;
+pub mod presence;
 mod stats;
 
 use std::net::SocketAddr;
@@ -19,31 +20,62 @@ use std::time::Duration;
 pub use stats::Stats;
 use tokio::sync::mpsc as tmpsc;
 pub use zremote_codec as codec;
+pub use zremote_net::ClientAuth;
 use zremote_net::rendezvous::ServerAddrs;
-use zremote_net::{FramedSend, NetError, VideoRecv};
+use zremote_net::{Authenticated, Connection, Endpoint, FramedSend, Identity, Me, NetError, VideoRecv};
+use zremote_proto::message::AuthError;
 use zremote_proto::slot::Latest;
-use zremote_proto::{Control, InputEvent, VideoHeader, clock};
+use zremote_proto::{Control, DeviceInfo, InputEvent, VideoHeader, clock};
+
+/// How long to wait for LAN answers when connecting by ID.
+const LAN_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug)]
 pub struct ClientConfig {
     pub target: Target,
-    pub pin: String,
+    pub auth: ClientAuth,
     pub name: String,
+    pub identity: Identity,
+    /// Port our own host side listens on (told to the peer so it can connect back).
+    pub listen_port: u16,
+    /// LAN discovery port (normally [`zremote_proto::DISCOVERY_PORT`]).
+    pub discovery_port: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     /// LAN / VPN / public IP.
     Direct(SocketAddr),
-    /// By ID through a rendezvous server (hole punching, relay fallback).
-    Id { server: ServerAddrs, id: u64 },
+    /// By ID: LAN discovery first, then `last_addr`, then the rendezvous server (hole
+    /// punching, relay fallback).
+    Id {
+        id: u64,
+        server: Option<ServerAddrs>,
+        last_addr: Option<SocketAddr>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionState {
     Connecting,
-    Connected { peer_name: String },
-    Closed { reason: Option<String> },
+    Connected {
+        peer_name: String,
+    },
+    Closed {
+        reason: Option<String>,
+        /// The peer does not trust our device key: ask the user for its PIN.
+        need_pin: bool,
+    },
+}
+
+/// Who we are connected to, for the app's list of remembered devices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    pub device: DeviceInfo,
+    pub name: String,
+    /// Where its host side listens, if we reached it directly (not through the server).
+    pub direct_addr: Option<SocketAddr>,
+    pub by_pin: bool,
 }
 
 /// A decoded picture ready to draw.
@@ -57,6 +89,7 @@ pub struct Frame {
 
 struct Shared {
     state: Mutex<SessionState>,
+    peer: Mutex<Option<Peer>>,
     frame: Latest<Frame>,
     /// RGBA buffers the UI is done with.
     spare: Latest<Vec<u8>>,
@@ -84,6 +117,7 @@ impl Session {
     pub fn connect(config: ClientConfig, on_update: impl Fn() + Send + Sync + 'static) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(SessionState::Connecting),
+            peer: Mutex::new(None),
             frame: Latest::new(),
             spare: Latest::new(),
             stats: Stats::default(),
@@ -108,12 +142,13 @@ impl Session {
                     Ok(rt) => rt.block_on(run(config, s.clone(), input_rx, on_update.clone())),
                     Err(e) => Err(NetError::Io(e)),
                 };
+                let need_pin = matches!(reason, Err(NetError::Auth(AuthError::NotTrusted)));
                 let reason = match reason {
                     Ok(()) => None,
                     Err(e) => Some(describe(&e)),
                 };
                 *s.state.lock().unwrap_or_else(|e| e.into_inner()) =
-                    SessionState::Closed { reason };
+                    SessionState::Closed { reason, need_pin };
                 on_update();
             })
             .expect("spawn client thread");
@@ -126,6 +161,15 @@ impl Session {
     pub fn state(&self) -> SessionState {
         self.shared
             .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The authenticated peer (set once connected).
+    pub fn peer(&self) -> Option<Peer> {
+        self.shared
+            .peer
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -162,9 +206,10 @@ impl Drop for Session {
 }
 
 fn describe(e: &NetError) -> String {
-    use zremote_proto::message::AuthError;
     match e {
         NetError::Auth(AuthError::WrongPassword) => "PIN ไม่ถูกต้อง".into(),
+        NetError::Auth(AuthError::NotTrusted) => "เครื่องนั้นยังไม่อนุญาตเครื่องนี้ ใส่ PIN".into(),
+        NetError::WrongDevice => "ไม่พบเครื่องนี้".into(),
         NetError::Auth(AuthError::RateLimited { retry_after_s }) => {
             format!("ลองผิดหลายครั้ง รอ {retry_after_s} วินาที")
         }
@@ -191,26 +236,13 @@ async fn run(
     mut input_rx: tmpsc::UnboundedReceiver<InputEvent>,
     on_update: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), NetError> {
-    let (endpoint, conn) = match config.target {
-        Target::Direct(addr) => {
-            let endpoint = zremote_net::client_endpoint()?;
-            let conn = tokio::time::timeout(
-                Duration::from_secs(10),
-                zremote_net::connect(&endpoint, addr),
-            )
-            .await
-            .map_err(|_| NetError::Protocol("เชื่อมต่อไม่ได้ (หมดเวลา)".into()))??;
-            (endpoint, conn)
-        }
-        Target::Id { server, id } => {
-            let try_direct = std::env::var_os("ZREMOTE_FORCE_RELAY").is_none();
-            let (endpoint, conn, relayed) =
-                zremote_net::rendezvous::client_connect(server, id, try_direct).await?;
-            shared.stats.set_relayed(relayed);
-            (endpoint, conn)
-        }
-    };
-    let auth = zremote_net::client_handshake(&conn, &config.pin, &config.name).await?;
+    let (endpoint, conn, auth, direct_addr) = open(&config, &shared).await?;
+    *shared.peer.lock().unwrap_or_else(|e| e.into_inner()) = Some(Peer {
+        device: auth.peer,
+        name: auth.peer_name.clone(),
+        direct_addr,
+        by_pin: auth.by_pin,
+    });
     let (mut ctrl_send, mut ctrl_recv) = (auth.send, auth.recv);
 
     match ctrl_recv.recv().await? {
@@ -342,6 +374,73 @@ fn ack(shared: &Shared, seq: u64) {
 }
 
 /// Only the last of consecutive mouse moves matters.
+type Opened = (Endpoint, Connection, Authenticated, Option<SocketAddr>);
+
+/// Reach the target and authenticate. Returns the peer's host address if reached directly.
+async fn open(config: &ClientConfig, shared: &Shared) -> Result<Opened, NetError> {
+    let me = Me {
+        name: &config.name,
+        identity: &config.identity,
+        port: config.listen_port,
+    };
+    match config.target {
+        Target::Direct(addr) => {
+            let (ep, conn) = connect_direct(addr, Duration::from_secs(10)).await?;
+            let auth = zremote_net::client_handshake(&conn, me, &config.auth, None).await?;
+            let back = SocketAddr::new(addr.ip(), auth.peer.port);
+            Ok((ep, conn, auth, Some(back)))
+        }
+        Target::Id {
+            id,
+            server,
+            last_addr,
+        } => {
+            let found =
+                zremote_net::discovery::find(&[id], config.discovery_port, LAN_WAIT, true).await;
+            let mut candidates: Vec<SocketAddr> = found.get(&id).cloned().unwrap_or_default();
+            candidates.extend(last_addr.filter(|a| !candidates.contains(a)));
+            for addr in candidates {
+                let Ok((ep, conn)) = connect_direct(addr, Duration::from_secs(3)).await else {
+                    tracing::debug!(%addr, "no answer");
+                    continue;
+                };
+                match zremote_net::client_handshake(&conn, me, &config.auth, Some(id)).await {
+                    Ok(auth) => return Ok((ep, conn, auth, Some(addr))),
+                    // Someone else's machine now, or the network dropped: try the next way.
+                    Err(e @ (NetError::WrongDevice | NetError::Connection(_) | NetError::Read(_)
+                    | NetError::Write(_) | NetError::Closed)) => {
+                        tracing::debug!(%addr, "not usable: {e}");
+                        conn.close(0u32.into(), b"wrong device");
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            let Some(server) = server else {
+                return Err(NetError::Protocol(
+                    "ไม่พบเครื่องนี้ในวง LAN (ยังไม่ได้ตั้งค่า server)".into(),
+                ));
+            };
+            let try_direct = std::env::var_os("ZREMOTE_FORCE_RELAY").is_none();
+            let (ep, conn, relayed) =
+                zremote_net::rendezvous::client_connect(server, id, try_direct).await?;
+            shared.stats.set_relayed(relayed);
+            let auth = zremote_net::client_handshake(&conn, me, &config.auth, Some(id)).await?;
+            Ok((ep, conn, auth, None))
+        }
+    }
+}
+
+async fn connect_direct(
+    addr: SocketAddr,
+    wait: Duration,
+) -> Result<(Endpoint, Connection), NetError> {
+    let endpoint = zremote_net::client_endpoint()?;
+    let conn = tokio::time::timeout(wait, zremote_net::connect(&endpoint, addr))
+        .await
+        .map_err(|_| NetError::Protocol("เชื่อมต่อไม่ได้ (หมดเวลา)".into()))??;
+    Ok((endpoint, conn))
+}
+
 fn coalesce_moves(batch: &mut Vec<InputEvent>) {
     let mut out: Vec<InputEvent> = Vec::with_capacity(batch.len());
     for ev in batch.drain(..) {
