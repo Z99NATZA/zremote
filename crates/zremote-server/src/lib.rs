@@ -23,9 +23,6 @@ const REGISTERS_PER_MINUTE: usize = 10;
 const RELAY_IDLE: Duration = Duration::from_secs(60);
 /// Connect requests per client IP per minute (stops ID scanning).
 const CONNECTS_PER_MINUTE: usize = 20;
-/// IDs asked about in `Status` per IP per minute (each ID counts, so presence cannot be used
-/// to scan IDs much faster than `Connect`). Enough for ~60 remembered devices every 30 s.
-const STATUS_IDS_PER_MINUTE: usize = 128;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -46,7 +43,6 @@ struct State {
     relay: HashMap<SocketAddr, (SocketAddr, Instant)>,
     connects: HashMap<IpAddr, Vec<Instant>>,
     registers: HashMap<IpAddr, Vec<Instant>>,
-    statuses: HashMap<IpAddr, Vec<Instant>>,
 }
 
 struct HostEntry {
@@ -69,23 +65,12 @@ fn over_limit(
     max: usize,
     now: Instant,
 ) -> bool {
-    over_limit_n(map, ip, max, 1, now)
-}
-
-/// Like [`over_limit`], for a request that costs `n` units.
-fn over_limit_n(
-    map: &mut HashMap<IpAddr, Vec<Instant>>,
-    ip: IpAddr,
-    max: usize,
-    n: usize,
-    now: Instant,
-) -> bool {
     let recent = map.entry(ip).or_default();
     recent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
-    if recent.len() + n > max {
+    if recent.len() >= max {
         return true;
     }
-    recent.extend(std::iter::repeat_n(now, n));
+    recent.push(now);
     false
 }
 
@@ -243,24 +228,6 @@ fn handle(
             );
             Some(FromServer::Introduced)
         }
-        ToServer::Status { ids } => {
-            if ids.len() > signal::MAX_STATUS_IDS
-                || over_limit_n(
-                    &mut st.statuses,
-                    peer_ip,
-                    STATUS_IDS_PER_MINUTE,
-                    ids.len(),
-                    now,
-                )
-            {
-                return Some(FromServer::SlowDown { retry_after_s: 60 });
-            }
-            let online = ids
-                .into_iter()
-                .filter(|id| st.hosts.get(id).is_some_and(HostEntry::online))
-                .collect();
-            Some(FromServer::Status { online })
-        }
     }
 }
 
@@ -341,7 +308,7 @@ fn collect_garbage(state: &Shared) {
     st.relay
         .retain(|_, (_, last)| now.duration_since(*last) < RELAY_IDLE);
     let st = &mut *st;
-    for limits in [&mut st.connects, &mut st.registers, &mut st.statuses] {
+    for limits in [&mut st.connects, &mut st.registers] {
         limits.retain(|_, v| {
             v.iter()
                 .any(|t| now.duration_since(*t) < Duration::from_secs(60))

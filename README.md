@@ -22,12 +22,10 @@ cargo xtask dist-windows         # → target/x86_64-pc-windows-gnu/dist/zremote
 ```bash
 zremote                                   # เปิดแอป
 zremote host [--pin 123456]               # host แบบไม่มีหน้าต่าง
-zremote connect 123456789 --pin 123456    # client แบบไม่มีหน้าต่าง (ID หรือ IP)
+zremote connect 192.168.1.20 --pin 123456 # client แบบไม่มีหน้าต่าง
 ```
 
-firewall ฝั่งเครื่องที่ถูกควบคุม: เปิด **UDP 21118** (เชื่อมต่อ) และ **UDP 21119** (หาเครื่องด้วย ID ใน LAN)
-
-เชื่อมต่อด้วย ID ข้าม internet ต้องมี rendezvous server (ใน LAN ไม่ต้อง):
+เชื่อมต่อด้วย ID ผ่าน internet ต้องมี rendezvous server:
 
 ```bash
 zremote-server                            # บนเครื่องที่มี IP สาธารณะ (UDP 21116–21117)

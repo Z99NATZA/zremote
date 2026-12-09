@@ -10,9 +10,6 @@ pub enum Control {
     Hello {
         version: u16,
         peer_name: String,
-        device: DeviceInfo,
-        /// Client: how it wants to authenticate (the host echoes it).
-        auth: AuthMode,
     },
     /// Opaque step of the password-authenticated key exchange; see `docs/protocol.md`.
     AuthStep(Vec<u8>),
@@ -42,28 +39,9 @@ pub enum Control {
     Bye(ByeReason),
 }
 
-/// Who a peer is: its permanent ID and device key (Ed25519 public key).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct DeviceInfo {
-    pub id: u64,
-    pub key: [u8; 32],
-    /// Port its host side listens on (to connect back).
-    pub port: u16,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AuthMode {
-    /// First contact: SPAKE2 with the host's PIN.
-    Pin,
-    /// A remembered device: both sides sign with their device keys.
-    Key,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthError {
     WrongPassword,
-    /// Key auth from a device this host does not (or no longer) trust: use the PIN.
-    NotTrusted,
     /// Too many failed attempts; retry after this many seconds.
     RateLimited {
         retry_after_s: u32,

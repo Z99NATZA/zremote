@@ -2,7 +2,6 @@
 
 mod cli;
 mod config;
-mod peers;
 mod ui;
 
 fn main() -> anyhow::Result<()> {
@@ -33,19 +32,16 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         _ => {
-            // `zremote --connect ID|ADDR [--pin PIN]`: open the app and connect right away.
+            // `zremote --connect ADDR --pin PIN`: open the app and connect right away.
             let a = cli::Args::new(args);
-            let peers = peers::PeerStore::load();
             let auto = match a.value("--connect") {
-                Some(t) => {
-                    let target = cli::target(t, a.value("--server"), &peers)?;
-                    let auth = cli::auth(a.value("--pin"), &target, &peers)
-                        .ok_or_else(|| anyhow::anyhow!("--pin is required"))?;
-                    Some((target, auth))
-                }
+                Some(t) => Some((
+                    cli::target(t, a.value("--server"))?,
+                    a.value("--pin").unwrap_or("").to_owned(),
+                )),
                 None => None,
             };
-            ui::run(auto, peers)
+            ui::run(auto)
         }
     }
 }

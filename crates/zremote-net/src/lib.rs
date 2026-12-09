@@ -7,16 +7,13 @@
 
 mod auth;
 mod cc;
-pub mod device;
-pub mod discovery;
 mod endpoint;
 mod framed;
 mod limiter;
 pub mod rendezvous;
 mod tls;
 
-pub use auth::{Authenticated, ClientAuth, Me, client_handshake, host_handshake};
-pub use device::{Identity, NoTrust, Trust};
+pub use auth::{Authenticated, client_handshake, host_handshake};
 pub use endpoint::{client_endpoint, connect, server_endpoint};
 pub use framed::{FramedRecv, FramedSend, VideoRecv, VideoSend};
 pub use limiter::AuthLimiter;
@@ -24,10 +21,10 @@ pub use quinn::{Connection, Endpoint};
 use zremote_proto::message::AuthError;
 
 /// QUIC ALPN, includes the protocol version so mismatched peers fail at the handshake.
-pub const ALPN: &[u8] = b"zremote/2";
+pub const ALPN: &[u8] = b"zremote/1";
 
 const _: () = assert!(
-    zremote_proto::PROTOCOL_VERSION == 2,
+    zremote_proto::PROTOCOL_VERSION == 1,
     "update ALPN with the version"
 );
 
@@ -61,9 +58,6 @@ pub enum NetError {
     /// The host proved it does not know the PIN, or someone is in the middle.
     #[error("host failed to prove the PIN — possible man-in-the-middle")]
     HostNotAuthentic,
-    /// Reached a zremote host, but not the device we asked for (other ID or other key).
-    #[error("this address belongs to another device")]
-    WrongDevice,
     #[error("protocol: {0}")]
     Protocol(String),
 }

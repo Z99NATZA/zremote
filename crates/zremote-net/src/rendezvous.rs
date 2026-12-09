@@ -46,7 +46,27 @@ impl ServerAddrs {
     }
 }
 
-pub use crate::device::{Identity, random_id};
+/// Stable identity of a host (kept on disk by the app).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub id: u64,
+    pub secret: [u8; 32],
+}
+
+impl Identity {
+    pub fn random() -> Self {
+        let mut secret = [0u8; 32];
+        let _ = getrandom::fill(&mut secret);
+        Self {
+            id: random_id(),
+            secret,
+        }
+    }
+}
+
+pub fn random_id() -> u64 {
+    100_000_000 + u64::from(getrandom::u32().unwrap_or(42)) % 900_000_000
+}
 
 fn random_session() -> SessionId {
     let mut s = [0u8; 16];
@@ -78,7 +98,7 @@ pub async fn host_link(
     loop {
         tx.send(&ToServer::Register {
             id: identity.id,
-            secret: identity.server_token(),
+            secret: identity.secret,
         })
         .await?;
         match rx.recv().await? {
@@ -331,26 +351,6 @@ async fn relay_bind(
     })
     .await
     .map_err(|_| NetError::Protocol("relay not available".into()))?
-}
-
-/// Which of `ids` are registered and online right now.
-pub async fn status(server: ServerAddrs, ids: &[u64]) -> Result<Vec<u64>, NetError> {
-    let ep = endpoint::client_endpoint()?;
-    let (conn, mut tx, mut rx) = signal_conn(&ep, server).await?;
-    let mut online = Vec::new();
-    for chunk in ids.chunks(signal::MAX_STATUS_IDS) {
-        tx.send(&ToServer::Status {
-            ids: chunk.to_vec(),
-        })
-        .await?;
-        match rx.recv().await? {
-            FromServer::Status { online: o } => online.extend(o),
-            FromServer::SlowDown { .. } => break,
-            other => return Err(NetError::Protocol(format!("unexpected {other:?}"))),
-        }
-    }
-    conn.close(0u32.into(), b"done");
-    Ok(online)
 }
 
 /// Server side helper: hash of a host secret (what the server stores).

@@ -2,56 +2,15 @@
 
 use std::net::SocketAddr;
 
-use std::sync::{Arc, LazyLock, Mutex};
-
 use zremote_net::{
-    AuthLimiter, ClientAuth, FramedRecv, FramedSend, Identity, Me, NetError, NoTrust, Trust,
-    VideoRecv, VideoSend, client_endpoint, client_handshake, connect, host_handshake,
-    server_endpoint,
+    AuthLimiter, FramedRecv, FramedSend, NetError, VideoRecv, VideoSend, client_endpoint,
+    client_handshake, connect, host_handshake, server_endpoint,
 };
 use zremote_proto::message::AuthError;
-use zremote_proto::{DeviceInfo, InputEvent, KeyCode, VideoHeader};
+use zremote_proto::{InputEvent, KeyCode, VideoHeader};
 
 fn localhost() -> SocketAddr {
     "127.0.0.1:0".parse().unwrap()
-}
-
-static HOST_ID: LazyLock<Identity> = LazyLock::new(Identity::random);
-static CLIENT_ID: LazyLock<Identity> = LazyLock::new(Identity::random);
-
-fn host_me() -> Me<'static> {
-    Me {
-        name: "host-pc",
-        identity: &HOST_ID,
-        port: 21118,
-    }
-}
-
-fn client_me() -> Me<'static> {
-    Me {
-        name: "client-pc",
-        identity: &CLIENT_ID,
-        port: 21118,
-    }
-}
-
-fn pin(p: &str) -> ClientAuth {
-    ClientAuth::Pin(p.into())
-}
-
-/// Trusts the keys in its list.
-#[derive(Default)]
-struct ListTrust(Mutex<Vec<[u8; 32]>>);
-
-impl Trust for ListTrust {
-    fn allows(&self, peer: &DeviceInfo) -> bool {
-        self.0.lock().unwrap().contains(&peer.key)
-    }
-    fn remember(&self, peer: &DeviceInfo, _: &str, _: Option<SocketAddr>, grant: bool) {
-        if grant {
-            self.0.lock().unwrap().push(peer.key);
-        }
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -62,12 +21,10 @@ async fn full_session_over_quic() {
     let host = tokio::spawn(async move {
         let limiter = AuthLimiter::new();
         let conn = server.accept().await.unwrap().await.unwrap();
-        let auth = host_handshake(&conn, host_me(), "123456", &NoTrust, &limiter)
+        let auth = host_handshake(&conn, "123456", "host-pc", &limiter)
             .await
             .unwrap();
         assert_eq!(auth.peer_name, "client-pc");
-        assert_eq!(auth.peer, CLIENT_ID.info(21118));
-        assert!(auth.by_pin);
 
         let mut input = FramedRecv::<InputEvent>::new(conn.accept_uni().await.unwrap());
         let mut video = VideoSend::new(conn.open_uni().await.unwrap());
@@ -94,11 +51,10 @@ async fn full_session_over_quic() {
 
     let ep = client_endpoint().unwrap();
     let conn = connect(&ep, addr).await.unwrap();
-    let auth = client_handshake(&conn, client_me(), &pin("123456"), Some(HOST_ID.id))
+    let auth = client_handshake(&conn, "123456", "client-pc")
         .await
         .unwrap();
     assert_eq!(auth.peer_name, "host-pc");
-    assert_eq!(auth.peer.key, HOST_ID.public_key());
 
     let mut input = FramedSend::<InputEvent>::new(conn.open_uni().await.unwrap());
     input
@@ -128,7 +84,7 @@ async fn wrong_pin_is_rejected_then_rate_limited() {
         for _ in 0..5 {
             let conn = server.accept().await.unwrap().await.unwrap();
             results.push(
-                host_handshake(&conn, host_me(), "111111", &NoTrust, &limiter)
+                host_handshake(&conn, "111111", "host", &limiter)
                     .await
                     .is_ok(),
             );
@@ -140,7 +96,7 @@ async fn wrong_pin_is_rejected_then_rate_limited() {
     let mut errors = Vec::new();
     for _ in 0..5 {
         let conn = connect(&ep, addr).await.unwrap();
-        match client_handshake(&conn, client_me(), &pin("999999"), None).await {
+        match client_handshake(&conn, "999999", "client").await {
             Err(NetError::Auth(e)) => errors.push(e),
             other => panic!("expected auth error, got {:?}", other.map(|_| ())),
         }
@@ -164,7 +120,7 @@ async fn wrong_pin_is_rejected_then_rate_limited() {
 async fn malformed_spake_from_host_is_rejected() {
     use hmac::{Hmac, Mac};
     use zremote_net::{FramedRecv, FramedSend};
-    use zremote_proto::{AuthMode, Control, PROTOCOL_VERSION};
+    use zremote_proto::{Control, PROTOCOL_VERSION};
 
     let server = server_endpoint(localhost()).unwrap();
     let addr = server.local_addr().unwrap();
@@ -176,8 +132,6 @@ async fn malformed_spake_from_host_is_rejected() {
         tx.send(&Control::Hello {
             version: PROTOCOL_VERSION,
             peer_name: "fake".into(),
-            device: HOST_ID.info(21118),
-            auth: AuthMode::Pin,
         })
         .await
         .unwrap();
@@ -200,165 +154,8 @@ async fn malformed_spake_from_host_is_rejected() {
 
     let ep = client_endpoint().unwrap();
     let conn = connect(&ep, addr).await.unwrap();
-    match client_handshake(&conn, client_me(), &pin("123456"), None).await {
+    match client_handshake(&conn, "123456", "client").await {
         Err(NetError::HostNotAuthentic) => {}
         other => panic!("expected HostNotAuthentic, got {:?}", other.map(|_| ())),
     }
-}
-
-/// After a PIN session the host trusts the client's key: next time no PIN is needed. A key
-/// the host does not trust gets NotTrusted; a host with another key is the wrong device.
-#[tokio::test(flavor = "multi_thread")]
-async fn remembered_device_connects_with_key() {
-    let server = server_endpoint(localhost()).unwrap();
-    let addr = server.local_addr().unwrap();
-    let trust = Arc::new(ListTrust::default());
-    let host = {
-        let trust = trust.clone();
-        tokio::spawn(async move {
-            let limiter = AuthLimiter::new();
-            let mut results = Vec::new();
-            for _ in 0..5 {
-                let conn = server.accept().await.unwrap().await.unwrap();
-                let r = host_handshake(&conn, host_me(), "123456", &*trust, &limiter).await;
-                if let Ok(a) = &r {
-                    trust.remember(&a.peer, &a.peer_name, None, a.by_pin);
-                }
-                if r.is_ok() {
-                    conn.closed().await;
-                }
-                results.push(r.map(|a| a.by_pin).map_err(|e| e.to_string()));
-            }
-            results
-        })
-    };
-    let ep = client_endpoint().unwrap();
-    let host_key = ClientAuth::Key(HOST_ID.public_key());
-
-    // 1. Unknown device, key mode: refused.
-    let conn = connect(&ep, addr).await.unwrap();
-    match client_handshake(&conn, client_me(), &host_key, Some(HOST_ID.id)).await {
-        Err(NetError::Auth(AuthError::NotTrusted)) => {}
-        other => panic!("expected NotTrusted, got {:?}", other.map(|_| ())),
-    }
-    // 2. PIN once.
-    let conn = connect(&ep, addr).await.unwrap();
-    let a = client_handshake(&conn, client_me(), &pin("123456"), Some(HOST_ID.id))
-        .await
-        .unwrap();
-    assert!(a.by_pin);
-    conn.close(0u32.into(), b"done");
-    // 3. Now the key is enough.
-    let conn = connect(&ep, addr).await.unwrap();
-    let a = client_handshake(&conn, client_me(), &host_key, Some(HOST_ID.id))
-        .await
-        .unwrap();
-    assert!(!a.by_pin);
-    assert_eq!(a.peer.id, HOST_ID.id);
-    conn.close(0u32.into(), b"done");
-    // 4. Expecting another device at this address: the client stops before proving anything.
-    let conn = connect(&ep, addr).await.unwrap();
-    let other = Identity::random();
-    match client_handshake(
-        &conn,
-        client_me(),
-        &ClientAuth::Key(other.public_key()),
-        None,
-    )
-    .await
-    {
-        Err(NetError::WrongDevice) => {}
-        other => panic!("expected WrongDevice, got {:?}", other.map(|_| ())),
-    }
-    conn.close(0u32.into(), b"wrong device");
-    let conn = connect(&ep, addr).await.unwrap();
-    match client_handshake(&conn, client_me(), &host_key, Some(other.id)).await {
-        Err(NetError::WrongDevice) => {}
-        other => panic!("expected WrongDevice, got {:?}", other.map(|_| ())),
-    }
-    conn.close(0u32.into(), b"wrong device");
-    let results = host.await.unwrap();
-    assert_eq!(results[1], Ok(true));
-    assert_eq!(results[2], Ok(false));
-}
-
-/// Someone who copies a trusted device's public key (it is not secret) still cannot sign.
-#[tokio::test(flavor = "multi_thread")]
-async fn stolen_public_key_is_not_enough() {
-    use zremote_proto::{AuthMode, Control, PROTOCOL_VERSION};
-
-    let server = server_endpoint(localhost()).unwrap();
-    let addr = server.local_addr().unwrap();
-    let trust = Arc::new(ListTrust::default());
-    trust.0.lock().unwrap().push(CLIENT_ID.public_key());
-    let host = tokio::spawn(async move {
-        let conn = server.accept().await.unwrap().await.unwrap();
-        host_handshake(&conn, host_me(), "123456", &*trust, &AuthLimiter::new())
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    });
-
-    let ep = client_endpoint().unwrap();
-    let conn = connect(&ep, addr).await.unwrap();
-    let (s, r) = conn.open_bi().await.unwrap();
-    let (mut tx, mut rx) = (FramedSend::<Control>::new(s), FramedRecv::<Control>::new(r));
-    tx.send(&Control::Hello {
-        version: PROTOCOL_VERSION,
-        peer_name: "impostor".into(),
-        device: CLIENT_ID.info(21118),
-        auth: AuthMode::Key,
-    })
-    .await
-    .unwrap();
-    let _hello = rx.recv().await.unwrap();
-    let _host_sig = rx.recv().await.unwrap();
-    let forged = Identity::random().sign(b"anything");
-    tx.send(&Control::AuthStep(forged)).await.unwrap();
-    assert_eq!(
-        rx.recv().await.unwrap(),
-        Control::AuthResult(Err(AuthError::NotTrusted))
-    );
-    assert!(host.await.unwrap().is_err());
-}
-
-/// PIN guessing locks out guessers, but not a remembered device (it needs no PIN).
-#[tokio::test(flavor = "multi_thread")]
-async fn lockout_does_not_block_remembered_device() {
-    let server = server_endpoint(localhost()).unwrap();
-    let addr = server.local_addr().unwrap();
-    let trust = Arc::new(ListTrust::default());
-    trust.0.lock().unwrap().push(CLIENT_ID.public_key());
-    let host = tokio::spawn(async move {
-        let limiter = AuthLimiter::new();
-        for _ in 0..6 {
-            let conn = server.accept().await.unwrap().await.unwrap();
-            if host_handshake(&conn, host_me(), "111111", &*trust, &limiter)
-                .await
-                .is_ok()
-            {
-                conn.closed().await;
-            }
-        }
-    });
-    let ep = client_endpoint().unwrap();
-    let mut last = None;
-    for _ in 0..5 {
-        let conn = connect(&ep, addr).await.unwrap();
-        last = client_handshake(&conn, client_me(), &pin("999999"), None)
-            .await
-            .err()
-            .map(|e| e.to_string());
-    }
-    assert!(
-        last.unwrap().contains("RateLimited"),
-        "guesser is locked out"
-    );
-    let conn = connect(&ep, addr).await.unwrap();
-    let key = ClientAuth::Key(HOST_ID.public_key());
-    client_handshake(&conn, client_me(), &key, Some(HOST_ID.id))
-        .await
-        .expect("remembered device still gets in");
-    conn.close(0u32.into(), b"done");
-    host.await.unwrap();
 }

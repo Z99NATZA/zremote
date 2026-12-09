@@ -2,14 +2,13 @@
 
 ## สรุป
 
-- 1 session = 1 QUIC connection (ALPN `zremote/2`) แยก 3 channel: **Control**, **Input**, **Video**
+- 1 session = 1 QUIC connection (ALPN `zremote/1`) แยก 3 channel: **Control**, **Input**, **Video**
 - ทุก message: `[len: u32 LE][body]`, body เป็น [postcard](https://docs.rs/postcard)
 - Key ส่งเป็น **ตำแหน่งปุ่ม** (USB HID usage) — layout ภาษาเป็นของ host
 - Mouse ส่งเป็น **สัดส่วนของจอ** (`u16` 0–65535) — จอสองฝั่งขนาดต่างกันได้
 - เวลาเป็น µs ของ monotonic clock ฝั่ง host
 - client ส่ง `FrameAck` ทุกเฟรม → host ไม่ปล่อยเฟรมค้างบนสายเกินที่ RTT ต้องใช้ (latency ไม่สะสม)
-- ยืนยันตัวตนด้วย PIN (ครั้งแรก) หรือ device key (เครื่องที่จำไว้) — ดู [devices.md](devices.md)
-- หาเครื่องจาก ID: LAN broadcast (UDP 21119) แล้วค่อย rendezvous server — ดู [devices.md](devices.md), [server.md](server.md)
+- เชื่อมต่อด้วย ID ผ่าน rendezvous server: ดู [server.md](server.md)
 
 ---
 
@@ -17,9 +16,9 @@
 
 ### Version
 
-- `PROTOCOL_VERSION = 2` (`zremote-proto`) — v2 เพิ่ม device ID/key ใน `Hello` และโหมด Key
+- `PROTOCOL_VERSION = 1` (`zremote-proto`)
 - เปลี่ยน wire format แบบไม่ compatible → bump version และ ALPN (`zremote/N`) — peer ต่าง version จะ fail ตั้งแต่ handshake
-- default port: `21118` (QUIC), `21119` (LAN discovery, UDP)
+- default port: `21118`
 
 ### Channel
 
@@ -58,41 +57,20 @@ client                         host
 
 ```
 client                                   host
-  Hello{name, device, mode} ───────────►
-  ◄────────────────────── Hello{name, device}
-mode = Pin (ครั้งแรก):
+  Hello ───────────────────────────────►
+  ◄─────────────────────────────── Hello
   AuthStep(spake_c) ───────────────────►
   ◄──────────────────── AuthStep(spake_h)
   AuthStep(mac_c) ─────────────────────►   host ตรวจ: client รู้ PIN
   ◄───────────────────── AuthStep(mac_h)   client ตรวจ: host รู้ PIN
-mode = Key (เครื่องที่จำไว้):
-                                           host ตรวจ: เชื่อใจ device นี้ไหม ไม่ → AuthResult(NotTrusted)
-ทั้งสองโหมด:
-  ◄───────────────────── AuthStep(sig_h)   client ตรวจ: host มี private key ของ device key
-  AuthStep(sig_c) ─────────────────────►   host ตรวจ: client มี private key
   ◄─────────────────────── AuthResult(Ok)
 ```
 
-- `device = DeviceInfo { id, key (Ed25519 public), port }` — `port` = port ที่ host ฝั่งนั้นฟังอยู่ (ไว้ต่อกลับ)
-- client หยุดทันทีถ้า `Hello` ของ host มี ID/key ไม่ตรงกับที่ตั้งใจต่อ (`WrongDevice`) ก่อนพิสูจน์อะไร
-- client รออีกฝั่งก่อนส่ง step ถัดไปเสมอ → ถ้า host ปฏิเสธ client จะอ่านเจอ `AuthResult(Err)` แทน connection หลุด
-- `sig = Ed25519(label ‖ role ‖ TLS exporter)` ผูกกับ TLS session เหมือน MAC
 - SPAKE2 (Ed25519) จาก PIN → `key` ร่วมกัน; PIN ไม่เคยถูกส่งบน network และเดาแบบ offline ไม่ได้
 - `mac = HMAC-SHA256(key, role ‖ TLS exporter)` → ผูกกับ TLS session นี้ (channel binding): MITM มี TLS 2 ชุด exporter ไม่ตรง → fail ทั้งสองฝั่ง
-- cert ของ host เป็น self-signed สร้างใหม่ทุกครั้ง; client ยอมรับทุก cert แต่ยังตรวจ handshake signature (ตัวตนจริงพิสูจน์ด้วย PIN / device key ด้านบน)
-- ลายเซ็น device key ผิด นับเป็นความผิดใน `AuthLimiter` เหมือน PIN ผิด
+- cert ของ host เป็น self-signed สร้างใหม่ทุกครั้ง; client ยอมรับทุก cert แต่ยังตรวจ handshake signature
 - กัน brute force (`AuthLimiter`): ต่อ IP ผิดฟรี 3 ครั้ง แล้ว lock 10 s → 20 s → … ≤ 10 นาที; ทั้งเครื่องผิดเกิน 20 ครั้ง/นาที → lock ทุกคน 1 นาที
 - host ส่ง `AuthResult(Err)` แล้วรอจนถึงปลายทางก่อนปิด connection
-
-### LAN discovery (UDP 21119)
-
-```
-[00 'Z' 'D' '1'][postcard(Discovery)]
-Query { ids: Vec<u64> }   client → broadcast   (≤ 64 ID)
-Here  { id, port }        host → ผู้ถาม         (ตอบเฉพาะเมื่อ ID ของตัวเองอยู่ใน ids)
-```
-
-รายละเอียดการใช้งาน: [devices.md](devices.md#ลำดับการหาเครื่องจาก-id-client)
 
 ### Flow control (`FrameAck`)
 

@@ -22,41 +22,31 @@ use tokio::sync::mpsc;
 pub use zremote_capture as capture;
 pub use zremote_codec as codec;
 pub use zremote_input as input;
-use zremote_net::rendezvous::ServerAddrs;
-use zremote_net::{AuthLimiter, Authenticated, Connection, Identity, Me, NetError, NoTrust, Trust};
+use zremote_net::rendezvous::{Identity, ServerAddrs};
+use zremote_net::{AuthLimiter, Authenticated, Connection, NetError};
 
 /// Concurrent PIN handshakes allowed per remote IP / in total.
 const HANDSHAKES_PER_IP: usize = 2;
 const HANDSHAKES_TOTAL: usize = 16;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct HostConfig {
     pub listen: SocketAddr,
     pub pin: String,
     pub fps: u32,
     pub name: String,
-    /// This machine's ID and device key.
-    pub identity: Identity,
     /// Register with a rendezvous server to be reachable by ID over the internet.
-    pub server: Option<ServerAddrs>,
-    /// Answer LAN discovery queries for our ID on this UDP port.
-    pub discovery_port: Option<u16>,
-    /// Remembered devices (may connect without the PIN).
-    pub trust: Arc<dyn Trust>,
+    pub rendezvous: Option<(ServerAddrs, Identity)>,
 }
 
 impl HostConfig {
-    /// A host with a throwaway identity that trusts nobody (tests); the app sets the rest.
     pub fn new(pin: String) -> Self {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], zremote_proto::DEFAULT_PORT)),
             pin,
             fps: 30,
             name: zremote_net::local_name(),
-            identity: Identity::random(),
-            server: None,
-            discovery_port: None,
-            trust: Arc::new(NoTrust),
+            rendezvous: None,
         }
     }
 }
@@ -76,13 +66,11 @@ pub enum HostState {
     Failed(String),
 }
 
+#[derive(Default)]
 struct Shared {
     state: Mutex<Option<HostState>>,
-    /// Our identity (the ID may change if the server says it is taken).
-    identity: Mutex<Identity>,
-    /// Port the QUIC endpoint listens on.
-    port: std::sync::atomic::AtomicU16,
-    /// Registered with the rendezvous server.
+    /// Registered identity (ID may change if the old one was taken).
+    identity: Mutex<Option<Identity>>,
     online: AtomicBool,
     /// Set by the UI to drop the current session.
     kick: AtomicBool,
@@ -98,14 +86,7 @@ pub struct Host {
 impl Host {
     /// Start listening in the background. `on_change` is called whenever [`Host::state`] changes.
     pub fn start(config: HostConfig, on_change: impl Fn() + Send + Sync + 'static) -> Self {
-        let shared = Arc::new(Shared {
-            state: Mutex::default(),
-            identity: Mutex::new(config.identity.clone()),
-            port: Default::default(),
-            online: AtomicBool::new(false),
-            kick: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::default());
         let s = shared.clone();
         let thread = std::thread::Builder::new()
             .name("zremote-host".into())
@@ -126,10 +107,7 @@ impl Host {
                     Err(e) => return notify(HostState::Failed(e.to_string())),
                 };
                 if let Err(e) = rt.block_on(serve(config, s.clone(), &notify, wake)) {
-                    notify(HostState::Failed(match e {
-                        NetError::Protocol(m) => m,
-                        e => e.to_string(),
-                    }));
+                    notify(HostState::Failed(e.to_string()));
                 }
             })
             .expect("spawn host thread");
@@ -148,18 +126,16 @@ impl Host {
             .unwrap_or(HostState::Starting)
     }
 
-    /// The ID others use to reach this machine.
-    pub fn id(&self) -> u64 {
-        self.identity().id
+    /// The ID others can use, while registered with the rendezvous server.
+    pub fn id(&self) -> Option<u64> {
+        if !self.shared.online.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.identity().map(|i| i.id)
     }
 
-    /// Registered with the rendezvous server (reachable by ID over the internet).
-    pub fn online(&self) -> bool {
-        self.shared.online.load(Ordering::SeqCst)
-    }
-
-    /// Current identity, to persist (its ID can change if the server says it is taken).
-    pub fn identity(&self) -> Identity {
+    /// Current identity, to persist (its ID can change if the old one was taken).
+    pub fn identity(&self) -> Option<Identity> {
         self.shared
             .identity
             .lock()
@@ -193,24 +169,14 @@ async fn serve(
     notify: &(dyn Fn(HostState) + Send + Sync),
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), NetError> {
-    let endpoint = zremote_net::server_endpoint(config.listen).map_err(|e| match e {
-        NetError::Io(io) if io.kind() == std::io::ErrorKind::AddrInUse => {
-            NetError::Protocol(format!(
-                "port {} ถูกใช้อยู่ (เปิด zremote ซ้ำหรือเปล่า)",
-                config.listen.port()
-            ))
-        }
-        e => e,
-    })?;
+    let endpoint = zremote_net::server_endpoint(config.listen)?;
     let addr = endpoint.local_addr()?;
-    shared.port.store(addr.port(), Ordering::SeqCst);
     let limiter = AuthLimiter::new();
     tracing::info!(%addr, "host listening");
     notify(HostState::Listening { addr });
 
-    // Every way in (LAN, internet direct, relay) ends up as a Connection on this channel;
-    // the flag says it came through the rendezvous server.
-    let (conn_tx, mut conn_rx) = mpsc::channel::<(Connection, bool)>(4);
+    // Every way in (LAN, internet direct, relay) ends up as a Connection on this channel.
+    let (conn_tx, mut conn_rx) = mpsc::channel::<Connection>(4);
     {
         let (endpoint, conn_tx) = (endpoint.clone(), conn_tx.clone());
         tokio::spawn(async move {
@@ -219,7 +185,7 @@ async fn serve(
                 tokio::spawn(async move {
                     match inc.await {
                         Ok(c) => {
-                            let _ = conn_tx.send((c, false)).await;
+                            let _ = conn_tx.send(c).await;
                         }
                         Err(e) => tracing::debug!("QUIC handshake failed: {e}"),
                     }
@@ -227,7 +193,8 @@ async fn serve(
             }
         });
     }
-    if let Some(server) = config.server {
+    if let Some((server, identity)) = config.rendezvous.clone() {
+        *shared.identity.lock().unwrap_or_else(|e| e.into_inner()) = Some(identity);
         tokio::spawn(rendezvous_loop(
             server,
             shared.clone(),
@@ -235,40 +202,16 @@ async fn serve(
             wake,
         ));
     }
-    if let Some(port) = config.discovery_port {
-        match zremote_net::discovery::bind(port).await {
-            Ok(sock) => {
-                let shared = shared.clone();
-                tokio::spawn(async move {
-                    let me = || {
-                        let id = shared.identity.lock().unwrap_or_else(|e| e.into_inner()).id;
-                        (id, shared.port.load(Ordering::SeqCst))
-                    };
-                    if let Err(e) = zremote_net::discovery::respond(sock, me).await {
-                        tracing::warn!("LAN discovery stopped: {e}");
-                    }
-                });
-            }
-            // Another zremote on this machine already answers; LAN lookups by ID will find
-            // that one, connecting by IP still works.
-            Err(e) => tracing::warn!("LAN discovery port {port} unavailable: {e}"),
-        }
-    }
 
     // PIN handshakes run concurrently (capped, per IP and overall), so a peer that connects
     // and then stalls cannot hold up anyone else. Only authenticated peers reach the loop below.
     let (authed_tx, mut authed_rx) = mpsc::channel::<(Connection, Authenticated)>(4);
     {
-        let (pin, name, trust) = (
-            config.pin.clone(),
-            config.name.clone(),
-            config.trust.clone(),
-        );
+        let (pin, name) = (config.pin.clone(), config.name.clone());
         let limiter = Arc::new(limiter);
         let in_progress: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::default();
-        let shared = shared.clone();
         tokio::spawn(async move {
-            while let Some((conn, via_server)) = conn_rx.recv().await {
+            while let Some(conn) = conn_rx.recv().await {
                 let ip = conn.remote_address().ip();
                 {
                     let mut map = in_progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -282,26 +225,10 @@ async fn serve(
                 }
                 let (pin, name, limiter) = (pin.clone(), name.clone(), limiter.clone());
                 let (authed_tx, in_progress) = (authed_tx.clone(), in_progress.clone());
-                let trust = trust.clone();
-                let identity = shared
-                    .identity
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let port = shared.port.load(Ordering::SeqCst);
                 tokio::spawn(async move {
                     let peer = conn.remote_address();
-                    let me = Me {
-                        name: &name,
-                        identity: &identity,
-                        port,
-                    };
-                    match zremote_net::host_handshake(&conn, me, &pin, &*trust, &limiter).await {
+                    match zremote_net::host_handshake(&conn, &pin, &name, &limiter).await {
                         Ok(auth) => {
-                            // Where its host side listens, if it reached us directly.
-                            let back =
-                                (!via_server).then(|| SocketAddr::new(peer.ip(), auth.peer.port));
-                            trust.remember(&auth.peer, &auth.peer_name, back, auth.by_pin);
                             let _ = authed_tx.send((conn, auth)).await;
                         }
                         Err(e) => {
@@ -372,7 +299,7 @@ async fn serve(
 async fn rendezvous_loop(
     server: ServerAddrs,
     shared: Arc<Shared>,
-    conn_tx: mpsc::Sender<(Connection, bool)>,
+    conn_tx: mpsc::Sender<Connection>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
     let mut backoff = std::time::Duration::from_secs(1);
@@ -381,7 +308,8 @@ async fn rendezvous_loop(
             .identity
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
+            .clone()
+            .unwrap_or_else(Identity::random);
         let (in_tx, mut in_rx) = mpsc::channel(4);
         let link = {
             let (shared, wake) = (shared.clone(), wake.clone());
@@ -389,7 +317,7 @@ async fn rendezvous_loop(
             async move {
                 let on_id = |id| {
                     *shared.identity.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Identity { id, secret };
+                        Some(Identity { id, secret });
                     shared.online.store(true, Ordering::SeqCst);
                     tracing::info!(id = %zremote_proto::signal::format_id(id), "registered");
                     wake();
@@ -403,7 +331,7 @@ async fn rendezvous_loop(
                 tokio::spawn(async move {
                     match zremote_net::rendezvous::host_accept(server, session).await {
                         Ok(c) => {
-                            let _ = conn_tx.send((c, true)).await;
+                            let _ = conn_tx.send(c).await;
                         }
                         Err(e) => tracing::warn!("incoming by ID failed: {e}"),
                     }

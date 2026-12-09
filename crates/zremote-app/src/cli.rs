@@ -2,24 +2,18 @@
 //!
 //! ```text
 //! zremote host    [--listen ADDR] [--pin PIN] [--fps N] [--server S]
-//! zremote connect ID|ADDR [--pin PIN] [--allow-back] [--server S] [--seconds N] [--json]
-//!                 [--measure]
+//! zremote connect ID|ADDR --pin PIN [--server S] [--seconds N] [--json] [--measure]
 //! ```
-//! Without `--pin`, a remembered device (by ID) is reached with the device key.
 //! `--measure` reads the glass-to-glass marker painted by `cargo xtask perf`.
 //! ```text
 //! ```
 
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use zremote_client::{ClientAuth, ClientConfig, Session, SessionState, Target};
+use zremote_client::{ClientConfig, Session, SessionState, Target};
 use zremote_host::{Host, HostConfig, HostState};
-use zremote_net::{Identity, Trust};
-
-use crate::peers::PeerStore;
 
 pub struct Args(Vec<String>);
 
@@ -46,7 +40,7 @@ impl Args {
                 continue;
             }
             if a.starts_with("--") {
-                skip = !matches!(a.as_str(), "--json" | "--measure" | "--allow-back");
+                skip = !matches!(a.as_str(), "--json" | "--measure");
                 continue;
             }
             return Some(a);
@@ -72,65 +66,32 @@ pub fn resolve(addr: &str) -> Result<SocketAddr> {
         .with_context(|| format!("no address for {addr}"))
 }
 
-/// What the user typed: a 9-digit ID (LAN discovery, then the server if one is set) or an
-/// IP / host name.
-pub fn target(text: &str, server_flag: Option<&str>, peers: &PeerStore) -> Result<Target> {
+/// What the user typed: a 9-digit ID (needs a rendezvous server) or an IP / host name.
+pub fn target(text: &str, server_flag: Option<&str>) -> Result<Target> {
     if let Some(id) = zremote_proto::signal::parse_id(text) {
-        return Ok(Target::Id {
-            id,
-            server: crate::config::server(server_flag)?,
-            last_addr: peers.get(id).and_then(|p| p.addr),
-        });
+        let server = crate::config::server(server_flag)?
+            .context("connecting by ID needs a server: --server, ZREMOTE_SERVER or config file")?;
+        return Ok(Target::Id { server, id });
     }
     Ok(Target::Direct(resolve(text)?))
 }
 
-/// The PIN if given, else the device key of a remembered device.
-pub fn auth(pin: Option<&str>, target: &Target, peers: &PeerStore) -> Option<ClientAuth> {
-    match (pin.map(str::trim).filter(|p| !p.is_empty()), target) {
-        (Some(pin), _) => Some(ClientAuth::Pin(pin.to_owned())),
-        (None, Target::Id { id, .. }) => peers.get(*id).map(|p| ClientAuth::Key(p.key)),
-        (None, Target::Direct(_)) => None,
-    }
-}
-
-pub fn client_config(target: Target, auth: ClientAuth, identity: Identity) -> ClientConfig {
-    ClientConfig {
-        target,
-        auth,
-        name: zremote_net::local_name(),
-        identity,
-        listen_port: zremote_proto::DEFAULT_PORT,
-        discovery_port: crate::config::discovery_port(),
-    }
-}
-
-/// After connecting: remember the peer. `allow_back` = it may connect back without a PIN
-/// (only granted when we used its PIN, i.e. the user just made this choice).
-pub fn remember(peers: &PeerStore, session: &Session, allow_back: bool) {
-    if let Some(p) = session.peer() {
-        peers.remember(&p.device, &p.name, p.direct_addr, allow_back && p.by_pin);
-    }
-}
-
 pub fn host(args: &Args) -> Result<()> {
-    let peers = Arc::new(PeerStore::load());
     let mut cfg = HostConfig::new(
         args.value("--pin")
             .map(str::to_owned)
             .unwrap_or_else(zremote_net::generate_pin),
     );
-    cfg.identity = crate::config::identity();
-    cfg.trust = peers;
-    cfg.discovery_port = Some(crate::config::discovery_port());
     if let Some(l) = args.value("--listen") {
         cfg.listen = l.parse().context("--listen")?;
     }
     if let Some(f) = args.value("--fps") {
         cfg.fps = f.parse().context("--fps")?;
     }
-    cfg.server = crate::config::server(args.value("--server"))?;
-    let with_server = cfg.server.is_some();
+    if let Some(server) = crate::config::server(args.value("--server"))? {
+        cfg.rendezvous = Some((server, crate::config::identity()));
+    }
+    let with_id = cfg.rendezvous.is_some();
     let pin = cfg.pin.clone();
     let host = Host::start(cfg, || {});
     // Wait until listening so we can print the real address.
@@ -139,7 +100,6 @@ pub fn host(args: &Args) -> Result<()> {
         match host.state() {
             HostState::Listening { addr } => {
                 println!("listening on {addr}  PIN {pin}");
-                println!("ID {}", zremote_proto::signal::format_id(host.id()));
                 break;
             }
             HostState::Failed(e) => bail!("host failed: {e}"),
@@ -147,20 +107,17 @@ pub fn host(args: &Args) -> Result<()> {
             _ => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-    if with_server {
+    if with_id {
         let start = Instant::now();
-        while !host.online() && start.elapsed() < Duration::from_secs(10) {
+        while host.id().is_none() && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        if host.online() {
-            let identity = host.identity();
-            let _ = crate::config::save_identity(&identity);
-            println!(
-                "online, ID {}",
-                zremote_proto::signal::format_id(identity.id)
-            );
-        } else {
-            eprintln!("rendezvous server not reachable yet; retrying in the background");
+        match (host.id(), host.identity()) {
+            (Some(id), Some(identity)) => {
+                let _ = crate::config::save_identity(&identity);
+                println!("ID {}", zremote_proto::signal::format_id(id));
+            }
+            _ => eprintln!("rendezvous server not reachable yet; retrying in the background"),
         }
     }
     host.join();
@@ -168,16 +125,12 @@ pub fn host(args: &Args) -> Result<()> {
 }
 
 pub fn connect(args: &Args) -> Result<()> {
-    let peers = PeerStore::load();
     let target = target(
         args.positional()
-            .context("usage: zremote connect ID|ADDR [--pin PIN] [--server S]")?,
+            .context("usage: zremote connect ID|ADDR --pin PIN [--server S]")?,
         args.value("--server"),
-        &peers,
     )?;
-    let auth = auth(args.value("--pin"), &target, &peers)
-        .context("--pin is required (this device is not remembered)")?;
-    let allow_back = args.flag("--allow-back");
+    let pin = args.value("--pin").context("--pin is required")?.to_owned();
     let seconds: u64 = args
         .value("--seconds")
         .map(str::parse)
@@ -189,7 +142,11 @@ pub fn connect(args: &Args) -> Result<()> {
     let mut frame_times: Vec<Instant> = Vec::new();
 
     let session = Session::connect(
-        client_config(target, auth, crate::config::identity()),
+        ClientConfig {
+            target,
+            pin,
+            name: zremote_net::local_name(),
+        },
         || {},
     );
     let start = Instant::now();
@@ -200,10 +157,9 @@ pub fn connect(args: &Args) -> Result<()> {
         std::thread::sleep(Duration::from_millis(10));
     }
     let connected_ms = start.elapsed().as_millis();
-    if let SessionState::Closed { reason, .. } = session.state() {
+    if let SessionState::Closed { reason } = session.state() {
         bail!("{}", reason.unwrap_or_else(|| "closed".into()));
     }
-    remember(&peers, &session, allow_back);
     if !json {
         println!("connected in {connected_ms} ms");
     }
@@ -220,7 +176,7 @@ pub fn connect(args: &Args) -> Result<()> {
             frame_times.push(now);
             session.recycle(f.rgba);
         }
-        if let SessionState::Closed { reason, .. } = session.state() {
+        if let SessionState::Closed { reason } = session.state() {
             bail!("session closed: {}", reason.unwrap_or_default());
         }
         if !json && Instant::now() >= next_print {

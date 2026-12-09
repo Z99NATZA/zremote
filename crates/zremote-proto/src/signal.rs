@@ -63,11 +63,7 @@ pub enum ToServer {
     Register { id: u64, secret: [u8; 32] },
     /// Client: please introduce me to host `id`.
     Connect { id: u64, session: SessionId },
-    /// Which of these IDs are online? (at most [`MAX_STATUS_IDS`])
-    Status { ids: Vec<u64> },
 }
-
-pub const MAX_STATUS_IDS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FromServer {
@@ -87,10 +83,6 @@ pub enum FromServer {
     /// To a client: too many requests from your address.
     SlowDown {
         retry_after_s: u32,
-    },
-    /// Answer to `Status`: the subset that is online.
-    Status {
-        online: Vec<u64>,
     },
 }
 

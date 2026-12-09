@@ -127,14 +127,3 @@ pub fn test_x11() -> Result<()> {
     }
     Ok(())
 }
-
-/// Run zremote as a throwaway machine: its own config dir (identity, remembered devices) under
-/// target/, and a random LAN discovery port, so harness runs never touch the user's settings
-/// or answer the real LAN.
-pub fn isolate(cmd: &mut Command) -> &mut Command {
-    let dir = crate::root().join("target/xtask-config");
-    cmd.env("XDG_CONFIG_HOME", &dir)
-        .env("APPDATA", &dir)
-        .env("ZREMOTE_DISCOVERY_PORT", "0")
-        .env_remove("ZREMOTE_SERVER")
-}
