@@ -183,6 +183,7 @@ impl App {
         }
         gfx.egui.paint(&gfx.win.window);
         gfx.win.swap_buffers();
+        #[cfg(not(windows))]
         gfx.win.window.set_visible(true);
 
         match home_action {
@@ -241,6 +242,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let _ = p.send_event(UserEvent::RepaintAfter(info.delay));
             }
         });
+        // Windows only sends paint events after the window is visible.
+        #[cfg(windows)]
+        win.window.set_visible(true);
         win.window.request_redraw();
         self.gfx = Some(Gfx { egui, gl, win });
     }
