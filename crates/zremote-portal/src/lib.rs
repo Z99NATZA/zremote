@@ -58,6 +58,17 @@ pub struct Portal {
     sc: Screencast,
     session: Session<RemoteDesktop>,
     pub stream: StreamInfo,
+    /// The user allowed keyboard and mouse control (not just viewing the screen).
+    pub input: bool,
+}
+
+struct Opened {
+    rd: RemoteDesktop,
+    sc: Screencast,
+    session: Session<RemoteDesktop>,
+    stream: StreamInfo,
+    input: bool,
+    token: Option<String>,
 }
 
 static SHARED: Mutex<Weak<Portal>> = Mutex::new(Weak::new());
@@ -89,8 +100,58 @@ impl Portal {
             .build()
             .map_err(|e| PortalError::Portal(e.to_string()))?;
         let token = token_path().and_then(|p| std::fs::read_to_string(p).ok());
+        let had_token = token.is_some();
+        let mut started = Self::open_session(&rt, token)?;
+        if had_token && !started.input {
+            // A remembered grant without keyboard / mouse (e.g. "Allow remote interaction"
+            // was off once): it would stay view-only forever. Forget it and ask again.
+            tracing::warn!("saved portal permission has no keyboard / mouse access, asking again");
+            if let Some(path) = token_path() {
+                let _ = std::fs::remove_file(path);
+            }
+            let old = started.session;
+            let _ = run(&rt, async move { old.close().await.map_err(PortalError::from) });
+            started = Self::open_session(&rt, None)?;
+        }
+        let Opened {
+            rd,
+            sc,
+            session,
+            stream,
+            input,
+            token: new_token,
+        } = started;
+        if !input {
+            tracing::warn!(
+                "the desktop did not allow remote control of keyboard / mouse: view only \
+                 (turn on \"Allow remote interaction\" in the sharing dialog)"
+            );
+        }
 
-        let (rd, sc, session, stream, new_token) = run(&rt, async move {
+        // Only remember a grant that includes input, so a view-only answer is asked again.
+        if let (Some(path), Some(t), true) = (token_path(), new_token, input) {
+            let _ = std::fs::create_dir_all(path.parent().expect("has parent"));
+            if let Err(e) = std::fs::write(&path, t) {
+                tracing::warn!("cannot save portal restore token: {e}");
+            }
+        }
+        tracing::info!(?stream, input, "portal session started");
+        Ok(Self {
+            rt: Some(rt),
+            rd,
+            sc,
+            session,
+            stream,
+            input,
+        })
+    }
+
+    /// One RemoteDesktop + ScreenCast session; may show the permission dialog.
+    fn open_session(
+        rt: &tokio::runtime::Runtime,
+        token: Option<String>,
+    ) -> Result<Opened, PortalError> {
+        run(rt, async move {
             let rd = RemoteDesktop::new().await?;
             let sc = Screencast::new().await?;
             let session = rd.create_session(Default::default()).await?;
@@ -124,28 +185,16 @@ impl Portal {
                 width: w as u32,
                 height: h as u32,
             };
-            Ok::<_, PortalError>((
+            let granted = started.devices();
+            tracing::debug!(?granted, "portal devices");
+            Ok(Opened {
+                input: granted.contains(DeviceType::KEYBOARD | DeviceType::POINTER),
+                token: started.restore_token().map(str::to_owned),
                 rd,
                 sc,
                 session,
                 stream,
-                started.restore_token().map(str::to_owned),
-            ))
-        })?;
-
-        if let (Some(path), Some(t)) = (token_path(), new_token) {
-            let _ = std::fs::create_dir_all(path.parent().expect("has parent"));
-            if let Err(e) = std::fs::write(&path, t) {
-                tracing::warn!("cannot save portal restore token: {e}");
-            }
-        }
-        tracing::info!(?stream, "portal session started");
-        Ok(Self {
-            rt: Some(rt),
-            rd,
-            sc,
-            session,
-            stream,
+            })
         })
     }
 
@@ -201,14 +250,16 @@ impl Portal {
         self.block(rd.notify_keyboard_keycode(s, keycode, key_state(pressed), Default::default()))
     }
 
-    /// Wait for a short D-Bus call. The zbus connection itself is driven by the runtime's
-    /// worker thread; this thread only waits for the reply.
+    /// Wait for a short D-Bus call on the portal runtime. Input is injected from a plain
+    /// thread, where `block_on` is allowed; from async code fall back to a helper thread.
     fn block(
         &self,
-        fut: impl Future<Output = Result<(), ashpd::Error>>,
+        fut: impl Future<Output = Result<(), ashpd::Error>> + Send,
     ) -> Result<(), PortalError> {
-        let _guard = self.rt().enter();
-        futures_block_on(fut).map_err(Into::into)
+        if tokio::runtime::Handle::try_current().is_err() {
+            return self.rt().block_on(fut).map_err(Into::into);
+        }
+        run(self.rt(), async { fut.await.map_err(PortalError::from) })
     }
 }
 
@@ -250,25 +301,4 @@ where
             .join()
             .unwrap_or_else(|_| Err(PortalError::Portal("portal thread panicked".into())))
     })
-}
-
-/// Minimal block_on for short D-Bus calls (the zbus connection itself is driven by the
-/// runtime's worker thread).
-fn futures_block_on<F: Future>(fut: F) -> F::Output {
-    use std::task::{Context, Poll, Wake, Waker};
-    struct ThreadWaker(std::thread::Thread);
-    impl Wake for ThreadWaker {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    let mut fut = std::pin::pin!(fut);
-    loop {
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(v) => return v,
-            Poll::Pending => std::thread::park(),
-        }
-    }
 }

@@ -391,13 +391,19 @@ fn inject_loop(backend: Backend, p: &Pipeline, rx: mpsc::Receiver<InputEvent>) {
             return;
         }
     };
+    tracing::info!(backend = ?input_backend, "input ready");
     let mut held = Held::new();
     let mut batch = Vec::new();
     let mut size = 0u64;
-    let flush = |inj: &mut Box<dyn InputInjector>, batch: &mut Vec<InputEvent>| {
+    let mut failures = 0u64;
+    let mut flush = |inj: &mut Box<dyn InputInjector>, batch: &mut Vec<InputEvent>| {
         for ev in batch.drain(..) {
             if let Err(e) = inj.inject(&ev) {
-                tracing::debug!("inject {ev:?}: {e}");
+                // Visible, but not one line per mouse move.
+                failures += 1;
+                if failures.is_power_of_two() {
+                    tracing::warn!(failures, "inject {ev:?}: {e}");
+                }
             }
         }
     };

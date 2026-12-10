@@ -22,5 +22,13 @@ zremote-client.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = [
+    "std",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [lints]
 workspace = true

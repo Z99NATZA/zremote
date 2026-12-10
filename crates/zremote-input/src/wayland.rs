@@ -10,8 +10,18 @@ use crate::{InputError, InputInjector, WheelAccumulator};
 
 pub fn open() -> Result<Box<dyn InputInjector>, InputError> {
     let portal = zremote_portal::shared().map_err(map_err)?;
+    if !portal.input {
+        return Err(InputError::Other(
+            "the desktop shares the screen but not keyboard / mouse \
+             (turn on \"Allow remote interaction\" when asked)"
+                .into(),
+        ));
+    }
+    let (width, height) = (portal.stream.width, portal.stream.height);
     Ok(Box::new(PortalInput {
         portal,
+        width,
+        height,
         wheel: WheelAccumulator::default(),
     }))
 }
@@ -25,6 +35,9 @@ fn map_err(e: PortalError) -> InputError {
 
 struct PortalInput {
     portal: Arc<Portal>,
+    /// Stream logical size (the portal's pointer coordinate space).
+    width: u32,
+    height: u32,
     wheel: WheelAccumulator,
 }
 
@@ -41,13 +54,19 @@ fn evdev_button(b: MouseButton) -> i32 {
 
 impl InputInjector for PortalInput {
     /// The portal works in the stream's logical coordinates, independent of capture pixels.
-    fn set_screen_size(&mut self, _width: u32, _height: u32) {}
+    /// Only when the portal did not report a size do we fall back to the captured size.
+    fn set_screen_size(&mut self, width: u32, height: u32) {
+        if self.portal.stream.width == 0 || self.portal.stream.height == 0 {
+            self.width = width;
+            self.height = height;
+        }
+    }
 
     fn inject(&mut self, event: &InputEvent) -> Result<(), InputError> {
         let p = &self.portal;
         match *event {
             InputEvent::MouseMove(pos) => {
-                let (x, y) = pos.to_pixels(p.stream.width, p.stream.height);
+                let (x, y) = pos.to_pixels(self.width, self.height);
                 p.pointer_to(f64::from(x), f64::from(y))
             }
             InputEvent::MouseButton { button, pressed } => p.button(evdev_button(button), pressed),
