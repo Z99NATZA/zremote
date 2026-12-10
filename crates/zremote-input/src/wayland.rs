@@ -11,11 +11,7 @@ use crate::{InputError, InputInjector, WheelAccumulator};
 pub fn open() -> Result<Box<dyn InputInjector>, InputError> {
     let portal = zremote_portal::shared().map_err(map_err)?;
     if !portal.input {
-        return Err(InputError::Other(
-            "the desktop shares the screen but not keyboard / mouse \
-             (turn on \"Allow remote interaction\" when asked)"
-                .into(),
-        ));
+        return Err(InputError::NotGranted);
     }
     let (width, height) = (portal.stream.width, portal.stream.height);
     Ok(Box::new(PortalInput {

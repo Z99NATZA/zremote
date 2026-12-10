@@ -21,10 +21,10 @@ pub use quinn::{Connection, Endpoint};
 use zremote_proto::message::AuthError;
 
 /// QUIC ALPN, includes the protocol version so mismatched peers fail at the handshake.
-pub const ALPN: &[u8] = b"zremote/1";
+pub const ALPN: &[u8] = b"zremote/2";
 
 const _: () = assert!(
-    zremote_proto::PROTOCOL_VERSION == 1,
+    zremote_proto::PROTOCOL_VERSION == 2,
     "update ALPN with the version"
 );
 

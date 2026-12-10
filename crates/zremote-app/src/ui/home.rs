@@ -2,7 +2,7 @@
 
 use egui::{Align, Layout, RichText};
 use zremote_client::Target;
-use zremote_host::{Allow, HostState};
+use zremote_host::{Allow, DesktopInput, HostState, InputStatus};
 use zremote_net::rendezvous::ServerAddrs;
 use zremote_proto::signal;
 
@@ -16,6 +16,8 @@ pub enum HomeAction {
     KickController,
     /// The keyboard / mouse switches changed.
     SetAllow(Allow),
+    /// Ask the desktop for keyboard / mouse permission again.
+    RequestInputAgain,
 }
 
 /// What the home screen shows about this machine.
@@ -23,7 +25,7 @@ pub struct ThisMachine<'a> {
     pub host: &'a HostState,
     pub id: Option<u64>,
     pub pin: &'a str,
-    pub allow: Allow,
+    pub input: InputStatus,
 }
 
 #[derive(Default)]
@@ -53,7 +55,7 @@ impl Home {
             host,
             id: my_id,
             pin: my_pin,
-            allow,
+            input,
         } = *me;
         let mut action = None;
         egui::CentralPanel::default()
@@ -82,14 +84,52 @@ impl Home {
                                 action = Some(HomeAction::KickController);
                             }
                         });
-                        let mut a = allow;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 20.0;
-                            ui.checkbox(&mut a.keyboard, "keyboard");
-                            ui.checkbox(&mut a.mouse, "mouse");
-                        });
-                        if a != allow {
-                            action = Some(HomeAction::SetAllow(a));
+                        match input.desktop {
+                            DesktopInput::Ready => {
+                                let allow = Allow {
+                                    keyboard: input.keyboard,
+                                    mouse: input.mouse,
+                                };
+                                let mut a = allow;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 20.0;
+                                    ui.checkbox(&mut a.keyboard, "keyboard");
+                                    ui.checkbox(&mut a.mouse, "mouse");
+                                });
+                                if a != allow {
+                                    action = Some(HomeAction::SetAllow(a));
+                                }
+                            }
+                            DesktopInput::Starting => {
+                                ui.label(
+                                    RichText::new("กำลังรอการอนุญาตคีย์บอร์ดและเมาส์…")
+                                        .color(theme::TEXT_MUTED)
+                                        .small(),
+                                );
+                            }
+                            DesktopInput::NotGranted => {
+                                ui.label(
+                                    RichText::new(
+                                        "ดูได้อย่างเดียว: ตอนแชร์หน้าจอไม่ได้เปิด \
+                                         \"Allow Remote Interaction\"",
+                                    )
+                                    .color(theme::DANGER)
+                                    .small(),
+                                );
+                                if ui.add(theme::primary_button("ขอสิทธิ์ใหม่")).clicked()
+                                {
+                                    action = Some(HomeAction::RequestInputAgain);
+                                }
+                            }
+                            DesktopInput::Failed => {
+                                ui.label(
+                                    RichText::new(
+                                        "ดูได้อย่างเดียว: เครื่องนี้เปิดการควบคุมคีย์บอร์ดและเมาส์ไม่ได้",
+                                    )
+                                    .color(theme::DANGER)
+                                    .small(),
+                                );
+                            }
                         }
                     }
                     HostState::Failed(e) => {

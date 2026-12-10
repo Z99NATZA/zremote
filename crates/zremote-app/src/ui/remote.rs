@@ -6,7 +6,7 @@ use egui::{Align2, Pos2, Rect, RichText};
 use glow::HasContext as _;
 use winit::event::{ElementState, MouseButton as WButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::PhysicalKey;
-use zremote_client::{Session, SessionState};
+use zremote_client::{DesktopInput, InputStatus, Session, SessionState};
 use zremote_proto::{InputEvent, MouseButton, NormPos};
 
 use super::{keys, theme};
@@ -247,6 +247,21 @@ impl Remote {
             self.toolbar_rect = None;
         }
 
+        if let Some(text) = self.session.input_status().and_then(input_notice) {
+            // Above the stats corner, clear of the toolbar; clicks pass through to the screen.
+            egui::Area::new(egui::Id::unique("input-notice"))
+                .anchor(Align2::CENTER_BOTTOM, [0.0, -12.0])
+                .interactable(false)
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(theme::BG)
+                        .inner_margin(8)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(text).color(theme::DANGER));
+                        });
+                });
+        }
+
         if self.show_stats {
             let s = self.session.stats().snapshot();
             let ms = |v: Option<f32>| v.map_or_else(|| "–".into(), |v| format!("{v:.0} ms"));
@@ -299,6 +314,18 @@ impl Remote {
     }
 }
 
+/// What to tell the controlling user when their keyboard / mouse do not reach the host.
+fn input_notice(s: InputStatus) -> Option<&'static str> {
+    Some(match (s.desktop, s.keyboard, s.mouse) {
+        (DesktopInput::Starting, ..) | (DesktopInput::Ready, true, true) => return None,
+        (DesktopInput::NotGranted, ..) => "ปลายทางยังไม่อนุญาตให้ควบคุม: ดูได้อย่างเดียว",
+        (DesktopInput::Failed, ..) => "ปลายทางเปิดการควบคุมไม่ได้: ดูได้อย่างเดียว",
+        (DesktopInput::Ready, false, false) => "ปลายทางปิดคีย์บอร์ดและเมาส์",
+        (DesktopInput::Ready, false, true) => "ปลายทางปิดคีย์บอร์ด",
+        (DesktopInput::Ready, true, false) => "ปลายทางปิดเมาส์",
+    })
+}
+
 /// Largest rect with the frame's aspect ratio that fits in `avail`, centered.
 fn fit(avail: Rect, size: [u32; 2]) -> Rect {
     let (w, h) = (size[0] as f32, size[1] as f32);
@@ -330,5 +357,22 @@ mod tests {
         assert!((r.width() / r.height() - 1920.0 / 1080.0).abs() < 1e-3);
         assert_eq!(r.width(), 1000.0);
         assert!((r.center().y - 500.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn input_notice_only_when_input_is_blocked() {
+        let st = |desktop, keyboard, mouse| InputStatus {
+            desktop,
+            keyboard,
+            mouse,
+        };
+        assert_eq!(input_notice(st(DesktopInput::Ready, true, true)), None);
+        assert_eq!(input_notice(st(DesktopInput::Starting, false, false)), None);
+        assert!(input_notice(st(DesktopInput::NotGranted, true, true)).is_some());
+        assert!(input_notice(st(DesktopInput::Failed, true, true)).is_some());
+        assert_eq!(
+            input_notice(st(DesktopInput::Ready, true, false)),
+            Some("ปลายทางปิดเมาส์")
+        );
     }
 }

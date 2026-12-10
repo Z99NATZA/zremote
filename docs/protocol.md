@@ -2,7 +2,7 @@
 
 ## สรุป
 
-- 1 session = 1 QUIC connection (ALPN `zremote/1`) แยก 3 channel: **Control**, **Input**, **Video**
+- 1 session = 1 QUIC connection (ALPN `zremote/2`) แยก 3 channel: **Control**, **Input**, **Video**
 - ทุก message: `[len: u32 LE][body]`, body เป็น [postcard](https://docs.rs/postcard)
 - Key ส่งเป็น **ตำแหน่งปุ่ม** (USB HID usage) — layout ภาษาเป็นของ host
 - Mouse ส่งเป็น **สัดส่วนของจอ** (`u16` 0–65535) — จอสองฝั่งขนาดต่างกันได้
@@ -16,15 +16,15 @@
 
 ### Version
 
-- `PROTOCOL_VERSION = 1` (`zremote-proto`)
-- เปลี่ยน wire format แบบไม่ compatible → bump version และ ALPN (`zremote/N`) — peer ต่าง version จะ fail ตั้งแต่ handshake
+- `PROTOCOL_VERSION = 2` (`zremote-proto`) — 2 เพิ่ม `InputStatus`
+- เปลี่ยน wire format แบบไม่ compatible → bump version และ ALPN (`zremote/N`) — peer ต่าง version จะ fail ตั้งแต่ handshake (TLS alert `no_application_protocol` → client แสดง "เวอร์ชันไม่ตรงกัน…")
 - default port: `21118`
 
 ### Channel
 
 | Channel | ลักษณะ | เนื้อหา |
 |---|---|---|
-| Control | reliable, ordered | `Hello`, `AuthStep`, `AuthResult`, `SessionStart`, `RequestKeyframe`, `FrameAck`, `Ping`/`Pong`, `Bye` |
+| Control | reliable, ordered | `Hello`, `AuthStep`, `AuthResult`, `SessionStart`, `RequestKeyframe`, `FrameAck`, `Ping`/`Pong`, `Bye`, `InputStatus` |
 | Input | reliable, ordered, priority สูงสุด | `InputEvent` |
 | Video | reliable stream เดียว | `VideoHeader` + H.264 — decode พังเมื่อไหร่ client ส่ง `RequestKeyframe` |
 
@@ -103,7 +103,22 @@ client                                   host
 host กรองทุก event ผ่าน `Held` (`zremote-input`):
 - release ของปุ่มที่ไม่ได้กด → ทิ้ง
 - `ReleaseAll` / disconnect → ปล่อยทุกปุ่ม โดยปล่อย modifier **ทีหลังสุด**
-- ผู้ใช้ฝั่ง host ปิด keyboard / mouse (`Allow`) → event ชนิดนั้นถูกทิ้ง และปุ่มชนิดนั้นที่ค้างอยู่ถูกปล่อยทันที (`Held::restrict`, เช็คทุก ≤ 100 ms แม้ไม่มี event เข้ามา) — ไม่มีข้อความบน wire
+- ผู้ใช้ฝั่ง host ปิด keyboard / mouse (`Allow`) → event ชนิดนั้นถูกทิ้ง และปุ่มชนิดนั้นที่ค้างอยู่ถูกปล่อยทันที (`Held::restrict`, เช็คทุก ≤ 100 ms แม้ไม่มี event เข้ามา)
+
+### InputStatus (host → client)
+
+host บอก client ว่า input ไปถึง desktop ไหม — ส่งครั้งแรกหลัง `SessionStart` และทุกครั้งที่เปลี่ยน
+
+| field | ความหมาย |
+|---|---|
+| `desktop: Starting` | กำลังเตรียม (เช่น dialog ขอสิทธิ์เปิดอยู่) |
+| `desktop: Ready` | inject ได้ |
+| `desktop: NotGranted` | desktop ให้แค่ภาพ (Wayland: ไม่ได้เปิด "Allow Remote Interaction") — ผู้ใช้ host กด "ขอสิทธิ์ใหม่" ได้ |
+| `desktop: Failed` | เปิด input ไม่ได้ด้วยเหตุอื่น |
+| `keyboard`, `mouse` | สวิตช์ของผู้ใช้ host (`Allow`) |
+
+- host ส่ง control ทั้งหมด (Pong, InputStatus) จาก task เดียว อ่านกับเขียนแยก task กัน
+- event ที่ส่งมาตอนไม่ `Ready` ถูกทิ้งเงียบๆ (ไม่ error)
 
 ### NormPos
 

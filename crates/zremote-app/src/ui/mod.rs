@@ -159,7 +159,7 @@ impl App {
             host: &host_state,
             id: my_id,
             pin: &self.pin,
-            allow: self.host.input_allow(),
+            input: self.host.input_status(),
         };
         let mut home_action = None;
         let mut remote_action = None;
@@ -190,6 +190,7 @@ impl App {
             Some(HomeAction::Connect { target, pin }) => self.connect(target, pin),
             Some(HomeAction::KickController) => self.host.disconnect(),
             Some(HomeAction::SetAllow(a)) => self.host.set_input_allow(a),
+            Some(HomeAction::RequestInputAgain) => self.host.request_input_again(),
             None => {}
         }
         if let Some(RemoteAction::Disconnect) = remote_action

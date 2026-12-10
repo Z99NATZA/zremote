@@ -37,6 +37,40 @@ pub enum Control {
         host_us: u64,
     },
     Bye(ByeReason),
+    /// Host → client: whether keyboard / mouse input reaches the host's desktop. Sent once
+    /// input is set up, and again on every change.
+    InputStatus(InputStatus),
+}
+
+/// What happens to the client's keyboard / mouse input on the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputStatus {
+    pub desktop: DesktopInput,
+    /// The host user's switches: input of a switched-off kind is dropped.
+    pub keyboard: bool,
+    pub mouse: bool,
+}
+
+impl Default for InputStatus {
+    fn default() -> Self {
+        Self {
+            desktop: DesktopInput::Starting,
+            keyboard: true,
+            mouse: true,
+        }
+    }
+}
+
+/// Whether the host's desktop lets this program inject input at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DesktopInput {
+    /// Being set up (e.g. the host's permission dialog is open).
+    Starting,
+    Ready,
+    /// The desktop shares the screen only (Wayland: "Allow remote interaction" was off).
+    NotGranted,
+    /// Input could not be started on the host.
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

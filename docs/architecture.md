@@ -50,7 +50,7 @@
 [capture] ─Latest─► [encode] ─mpsc(2)─► [video task] ─QUIC uni─►
    ▲ recycle buffer      │ รอ: ช่องว่างใน mpsc + เฟรมค้างบนสาย < limit (FrameAck)
 ◄─QUIC uni─ [input task] ─std mpsc─► [inject: Held → injector]
-◄─QUIC bi── [control]: Ping→Pong, RequestKeyframe, FrameAck
+◄─QUIC bi── [control]: Ping→Pong, RequestKeyframe, FrameAck; InputStatus →
 ```
 
 - **capture** จำกัดความถี่ที่ fps เป้าหมาย; จอนิ่ง = ไม่มีเฟรม

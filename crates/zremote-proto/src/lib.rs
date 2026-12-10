@@ -18,11 +18,11 @@ pub mod wire;
 pub use input::{InputEvent, MouseButton, NormPos, WHEEL_DELTA};
 pub use keys::KeyCode;
 pub use media::{Codec, PixelFormat, RawFrame, VideoHeader};
-pub use message::{ByeReason, Control};
+pub use message::{ByeReason, Control, DesktopInput, InputStatus};
 pub use wire::WireError;
 
 /// Bumped on any incompatible change to the wire format.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Default port for direct (LAN) connections.
 pub const DEFAULT_PORT: u16 = 21118;

@@ -23,6 +23,7 @@ use zremote_net::rendezvous::ServerAddrs;
 use zremote_net::{FramedSend, NetError, VideoRecv};
 use zremote_proto::slot::Latest;
 use zremote_proto::{Control, InputEvent, VideoHeader, clock};
+pub use zremote_proto::{DesktopInput, InputStatus};
 
 #[derive(Clone, Debug)]
 pub struct ClientConfig {
@@ -57,6 +58,8 @@ pub struct Frame {
 
 struct Shared {
     state: Mutex<SessionState>,
+    /// What the host does with our keyboard / mouse; `None` until it says (older hosts never do).
+    input_status: Mutex<Option<InputStatus>>,
     frame: Latest<Frame>,
     /// RGBA buffers the UI is done with.
     spare: Latest<Vec<u8>>,
@@ -84,6 +87,7 @@ impl Session {
     pub fn connect(config: ClientConfig, on_update: impl Fn() + Send + Sync + 'static) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(SessionState::Connecting),
+            input_status: Mutex::new(None),
             frame: Latest::new(),
             spare: Latest::new(),
             stats: Stats::default(),
@@ -131,6 +135,15 @@ impl Session {
             .clone()
     }
 
+    /// Whether our keyboard / mouse reach the host, as the host last reported.
+    pub fn input_status(&self) -> Option<InputStatus> {
+        *self
+            .shared
+            .input_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Newest decoded frame since the last call, if any.
     pub fn take_frame(&self) -> Option<Frame> {
         self.shared.frame.try_take()
@@ -168,7 +181,9 @@ fn describe(e: &NetError) -> String {
         NetError::Auth(AuthError::RateLimited { retry_after_s }) => {
             format!("ลองผิดหลายครั้ง รอ {retry_after_s} วินาที")
         }
-        NetError::Auth(AuthError::VersionMismatch) => "เวอร์ชันไม่ตรงกัน".into(),
+        NetError::Auth(AuthError::VersionMismatch) => {
+            "เวอร์ชันไม่ตรงกัน: อัปเดต zremote ทั้งสองเครื่องให้เป็นรุ่นเดียวกัน".into()
+        }
         NetError::HostNotAuthentic => "ปลายทางยืนยันตัวตนไม่ผ่าน".into(),
         NetError::Connection(c)
         | NetError::Read(quinn::ReadExactError::ReadError(quinn::ReadError::ConnectionLost(c))) => {
@@ -177,6 +192,12 @@ fn describe(e: &NetError) -> String {
                     "ปลายทางกำลังถูกใช้งานอยู่".into()
                 }
                 quinn::ConnectionError::TimedOut => "การเชื่อมต่อหลุด (หมดเวลา)".into(),
+                // TLS alert no_application_protocol: the ALPN carries the protocol version.
+                quinn::ConnectionError::ConnectionClosed(close)
+                    if close.error_code == quinn::TransportErrorCode::crypto(120) =>
+                {
+                    "เวอร์ชันไม่ตรงกัน: อัปเดต zremote ทั้งสองเครื่องให้เป็นรุ่นเดียวกัน".into()
+                }
                 other => format!("การเชื่อมต่อหลุด ({other})"),
             }
         }
@@ -310,6 +331,10 @@ async fn run(
                 msg = ctrl_recv.recv() => match msg? {
                     Control::Pong { client_us, host_us } => {
                         shared.stats.on_pong(client_us, host_us, clock::now_us());
+                    }
+                    Control::InputStatus(st) => {
+                        *shared.input_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(st);
+                        on_update();
                     }
                     Control::Bye(_) => return Ok(()),
                     _ => {}

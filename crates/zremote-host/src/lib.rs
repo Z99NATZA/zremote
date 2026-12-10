@@ -25,6 +25,7 @@ pub use zremote_input as input;
 pub use zremote_input::Allow;
 use zremote_net::rendezvous::{Identity, ServerAddrs};
 use zremote_net::{AuthLimiter, Authenticated, Connection, NetError};
+pub use zremote_proto::{DesktopInput, InputStatus};
 
 /// Concurrent PIN handshakes allowed per remote IP / in total.
 const HANDSHAKES_PER_IP: usize = 2;
@@ -73,8 +74,8 @@ struct Shared {
     /// Registered identity (ID may change if the old one was taken).
     identity: Mutex<Option<Identity>>,
     online: AtomicBool,
-    /// Keyboard / mouse switches; back to "allowed" for every new session.
-    allow: Arc<session::AllowFlags>,
+    /// Keyboard / mouse switches and desktop permission; reset for every new session.
+    input: Arc<session::InputControl>,
     /// Set by the UI to drop the current session.
     kick: AtomicBool,
     stop: AtomicBool,
@@ -146,14 +147,21 @@ impl Host {
             .clone()
     }
 
-    /// What the controller may send (keyboard / mouse switches).
-    pub fn input_allow(&self) -> Allow {
-        self.shared.allow.get()
+    /// What happens to the controller's keyboard / mouse: the switches below, and whether
+    /// this desktop lets us inject input at all.
+    pub fn input_status(&self) -> InputStatus {
+        self.shared.input.status()
     }
 
     /// Takes effect at once; held keys / buttons of a switched-off kind are released.
     pub fn set_input_allow(&self, allow: Allow) {
-        self.shared.allow.set(allow);
+        self.shared.input.set_allow(allow);
+    }
+
+    /// The desktop said no to keyboard / mouse (Wayland: "Allow remote interaction" was off):
+    /// ask again. Shows the desktop's sharing dialog; the screen pauses until it is answered.
+    pub fn request_input_again(&self) {
+        self.shared.input.request_again();
     }
 
     /// End the current session (the "disconnect" button).
@@ -187,6 +195,16 @@ async fn serve(
     let limiter = AuthLimiter::new();
     tracing::info!(%addr, "host listening");
     notify(HostState::Listening { addr });
+
+    // Input status changes come from pipeline threads too: redraw the UI for each.
+    {
+        let (mut status, wake) = (shared.input.subscribe(), wake.clone());
+        tokio::spawn(async move {
+            while status.changed().await.is_ok() {
+                wake();
+            }
+        });
+    }
 
     // Every way in (LAN, internet direct, relay) ends up as a Connection on this channel.
     let (conn_tx, mut conn_rx) = mpsc::channel::<Connection>(4);
@@ -276,7 +294,7 @@ async fn serve(
         }
         let peer_addr = conn.remote_address();
         tracing::info!(%peer_addr, peer = %auth.peer_name, "session started");
-        shared.allow.set(Allow::default());
+        shared.input.reset();
         notify(HostState::Connected {
             peer_name: auth.peer_name.clone(),
             peer_addr,
@@ -290,7 +308,7 @@ async fn serve(
             }
         };
         let result = tokio::select! {
-            r = session::run(conn.clone(), auth, config.fps, shared.allow.clone()) => r,
+            r = session::run(conn.clone(), auth, config.fps, shared.input.clone()) => r,
             _ = wait_flag(&shared.kick) => Ok(()),
             _ = wait_flag(&shared.stop) => Ok(()),
             _ = busy => Ok(()),

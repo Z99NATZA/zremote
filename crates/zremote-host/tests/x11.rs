@@ -9,7 +9,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, Window};
 use x11rb::rust_connection::RustConnection;
 use zremote_client::{ClientConfig, Session, SessionState, Target};
-use zremote_host::{Allow, Host, HostConfig, HostState};
+use zremote_host::{Allow, DesktopInput, Host, HostConfig, HostState, InputStatus};
 use zremote_proto::{InputEvent, KeyCode, NormPos};
 
 /// Key A = evdev 30 = X keycode 38.
@@ -95,11 +95,16 @@ fn switched_off_input_never_reaches_the_screen() {
         assert!(!matches!(st, SessionState::Closed { .. }), "{st:?}");
         matches!(st, SessionState::Connected { .. })
     });
-    assert_eq!(
-        host.input_allow(),
-        Allow::default(),
-        "a new session may control"
-    );
+    let ready = InputStatus {
+        desktop: DesktopInput::Ready,
+        keyboard: true,
+        mouse: true,
+    };
+    wait("input ready on the host", || host.input_status() == ready);
+    // The controller is told, so it can say when its input is not reaching the host.
+    wait("client told input is ready", || {
+        session.input_status() == Some(ready)
+    });
 
     // Allowed: the pointer moves.
     session.send_input(x.move_to(100.0, 100.0));
@@ -109,6 +114,11 @@ fn switched_off_input_never_reaches_the_screen() {
     host.set_input_allow(Allow {
         keyboard: true,
         mouse: false,
+    });
+    wait("client told mouse is off", || {
+        session
+            .input_status()
+            .is_some_and(|s| s.keyboard && !s.mouse)
     });
     session.send_input(x.move_to(500.0, 500.0));
     session.send_input(key_a(true));
