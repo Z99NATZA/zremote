@@ -110,7 +110,10 @@ impl Portal {
                 let _ = std::fs::remove_file(path);
             }
             let old = started.session;
-            let _ = run(&rt, async move { old.close().await.map_err(PortalError::from) });
+            let _ = run(
+                &rt,
+                async move { old.close().await.map_err(PortalError::from) },
+            );
             started = Self::open_session(&rt, None)?;
         }
         let Opened {
