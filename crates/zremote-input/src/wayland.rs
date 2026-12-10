@@ -82,9 +82,10 @@ impl InputInjector for PortalInput {
             PortalError::Portal(msg) => {
                 if !self.forgot {
                     self.forgot = true;
+                    // The portal's own words, once: the reason we show is our best guess.
+                    tracing::warn!("portal refused input: {msg}");
                     zremote_portal::forget_permission();
                 }
-                tracing::debug!("portal refused input: {msg}");
                 InputError::NotGranted
             }
             other => map_err(other),
