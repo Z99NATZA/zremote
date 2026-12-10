@@ -14,10 +14,8 @@ pub enum HomeAction {
         pin: String,
     },
     KickController,
-    /// The keyboard / mouse switches changed.
+    /// The owner changed the keyboard / mouse switches.
     SetAllow(Allow),
-    /// Ask the desktop for keyboard / mouse permission again.
-    RequestInputAgain,
 }
 
 /// What the home screen shows about this machine.
@@ -33,6 +31,8 @@ pub struct Home {
     addr: String,
     pin: String,
     pub error: Option<String>,
+    /// Why the last switch change was not applied.
+    pub allow_note: Option<String>,
     local_ip: Option<String>,
 }
 
@@ -71,6 +71,26 @@ impl Home {
                     big_value(ui, "PIN", my_pin);
                 });
 
+                // The owner's switches: always here, kept between sessions and restarts.
+                let allow = Allow {
+                    keyboard: input.keyboard,
+                    mouse: input.mouse,
+                };
+                let mut a = allow;
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    ui.label(RichText::new("ให้อีกฝั่งควบคุม").color(theme::TEXT_MUTED));
+                    ui.checkbox(&mut a.keyboard, "keyboard");
+                    ui.checkbox(&mut a.mouse, "mouse");
+                });
+                if a != allow {
+                    action = Some(HomeAction::SetAllow(a));
+                }
+                if let Some(note) = &self.allow_note {
+                    ui.label(RichText::new(note).color(theme::DANGER).small());
+                }
+
                 match host {
                     HostState::Connected { peer_name, .. } => {
                         ui.add_space(4.0);
@@ -84,52 +104,16 @@ impl Home {
                                 action = Some(HomeAction::KickController);
                             }
                         });
-                        match input.desktop {
-                            DesktopInput::Ready => {
-                                let allow = Allow {
-                                    keyboard: input.keyboard,
-                                    mouse: input.mouse,
-                                };
-                                let mut a = allow;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 20.0;
-                                    ui.checkbox(&mut a.keyboard, "keyboard");
-                                    ui.checkbox(&mut a.mouse, "mouse");
-                                });
-                                if a != allow {
-                                    action = Some(HomeAction::SetAllow(a));
-                                }
-                            }
-                            DesktopInput::Starting => {
-                                ui.label(
-                                    RichText::new("กำลังรอการอนุญาตคีย์บอร์ดและเมาส์…")
-                                        .color(theme::TEXT_MUTED)
-                                        .small(),
-                                );
-                            }
-                            DesktopInput::NotGranted => {
-                                ui.label(
-                                    RichText::new(
-                                        "ดูได้อย่างเดียว: ตอนแชร์หน้าจอไม่ได้เปิด \
-                                         \"Allow Remote Interaction\"",
-                                    )
-                                    .color(theme::DANGER)
-                                    .small(),
-                                );
-                                if ui.add(theme::primary_button("ขอสิทธิ์ใหม่")).clicked()
-                                {
-                                    action = Some(HomeAction::RequestInputAgain);
-                                }
-                            }
-                            DesktopInput::Failed => {
-                                ui.label(
-                                    RichText::new(
-                                        "ดูได้อย่างเดียว: เครื่องนี้เปิดการควบคุมคีย์บอร์ดและเมาส์ไม่ได้",
-                                    )
-                                    .color(theme::DANGER)
-                                    .small(),
-                                );
-                            }
+                        let problem = match input.desktop {
+                            DesktopInput::Starting | DesktopInput::Ready => None,
+                            DesktopInput::NotGranted => Some(
+                                "คีย์บอร์ด / เมาส์ของอีกฝั่งไม่ถึงเครื่องนี้: ตอนแชร์หน้าจอไม่ได้เปิด \
+                                 \"Allow Remote Interaction\" (ให้อีกฝั่งต่อใหม่ แล้วเปิดสวิตช์นั้น)",
+                            ),
+                            DesktopInput::Failed => Some("คีย์บอร์ด / เมาส์ของอีกฝั่งไม่ถึงเครื่องนี้"),
+                        };
+                        if let Some(p) = problem {
+                            ui.label(RichText::new(p).color(theme::DANGER).small());
                         }
                     }
                     HostState::Failed(e) => {

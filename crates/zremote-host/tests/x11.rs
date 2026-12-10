@@ -132,11 +132,20 @@ fn switched_off_input_never_reaches_the_screen() {
     });
     wait("A released by switching keyboard off", || !x.a_down());
 
-    // Keyboard off: a key press is dropped. The move after it is the proof.
-    host.set_input_allow(Allow {
+    // Turning a switch back on right after the controller's input is refused: it could be
+    // the controller clicking it through this machine's window. Once they are quiet, it works.
+    let mouse_back = Allow {
         keyboard: false,
         mouse: true,
-    });
+    };
+    assert!(
+        !host.set_input_allow(mouse_back),
+        "controller just sent input: switching on must be refused"
+    );
+    std::thread::sleep(Duration::from_millis(1600));
+    assert!(host.set_input_allow(mouse_back), "owner can switch back on");
+
+    // Keyboard off: a key press is dropped. The move after it is the proof.
     session.send_input(key_a(true));
     session.send_input(x.move_to(300.0, 300.0));
     wait("pointer at 300,300", || x.pointer() == (300, 300));

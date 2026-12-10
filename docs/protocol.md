@@ -111,14 +111,14 @@ host บอก client ว่า input ไปถึง desktop ไหม — ส�
 
 | field | ความหมาย |
 |---|---|
-| `desktop: Starting` | กำลังเตรียม (เช่น dialog ขอสิทธิ์เปิดอยู่) |
+| `desktop: Starting` | กำลังเตรียม |
 | `desktop: Ready` | inject ได้ |
-| `desktop: NotGranted` | desktop ให้แค่ภาพ (Wayland: ไม่ได้เปิด "Allow Remote Interaction") — ผู้ใช้ host กด "ขอสิทธิ์ใหม่" ได้ |
-| `desktop: Failed` | เปิด input ไม่ได้ด้วยเหตุอื่น |
-| `keyboard`, `mouse` | สวิตช์ของผู้ใช้ host (`Allow`) |
+| `desktop: NotGranted` | desktop ปฏิเสธ input ที่ส่งจริง (Wayland: แชร์แบบดูอย่างเดียว) — host ลืมสิทธิ์ที่จำไว้ session ถัดไป GNOME จะถามใหม่ |
+| `desktop: Failed` | เปิดหรือส่ง input ไม่ได้ด้วยเหตุอื่น |
+| `keyboard`, `mouse` | สวิตช์ของเจ้าของเครื่อง (`Allow`) |
 
 - host ส่ง control ทั้งหมด (Pong, InputStatus) จาก task เดียว อ่านกับเขียนแยก task กัน
-- event ที่ส่งมาตอนไม่ `Ready` ถูกทิ้งเงียบๆ (ไม่ error)
+- `Ready` / `NotGranted` ตัดสินจากผลของ event ล่าสุดที่ inject จริง — ไม่ใช้ค่า `devices` ที่ portal ตอบ (GNOME 50 ตอบมาไม่มี keyboard / pointer ทั้งที่คุมได้)
 
 ### NormPos
 

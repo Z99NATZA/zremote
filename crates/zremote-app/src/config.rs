@@ -1,6 +1,7 @@
 //! Small persistent settings in the user's config dir:
 //! - `identity`: this machine's ID + secret for the rendezvous server
 //! - `server`: rendezvous server address (`host` or `host:port`)
+//! - `allow`: the owner's keyboard / mouse switches, e.g. `keyboard=on mouse=off`
 //!
 //! Linux: `$XDG_CONFIG_HOME/zremote` (or `~/.config/zremote`); Windows: `%APPDATA%\zremote`.
 
@@ -8,6 +9,7 @@ use std::net::ToSocketAddrs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use zremote_host::Allow;
 use zremote_net::rendezvous::{Identity, ServerAddrs};
 use zremote_proto::signal::DEFAULT_SIGNAL_PORT;
 
@@ -64,6 +66,31 @@ fn parse_identity(text: &str) -> Option<Identity> {
     })
 }
 
+/// The owner's keyboard / mouse switches; both on when never set.
+pub fn allow() -> Allow {
+    read("allow").map_or_else(Allow::default, |t| parse_allow(&t))
+}
+
+pub fn save_allow(a: Allow) -> Result<()> {
+    let on = |b: bool| if b { "on" } else { "off" };
+    write(
+        "allow",
+        &format!("keyboard={} mouse={}\n", on(a.keyboard), on(a.mouse)),
+    )
+}
+
+fn parse_allow(text: &str) -> Allow {
+    let mut a = Allow::default();
+    for part in text.split_whitespace() {
+        match part.split_once('=') {
+            Some(("keyboard", v)) => a.keyboard = v != "off",
+            Some(("mouse", v)) => a.mouse = v != "off",
+            _ => {}
+        }
+    }
+    a
+}
+
 /// Rendezvous server: `--server` flag, else `ZREMOTE_SERVER`, else the `server` file.
 pub fn server(flag: Option<&str>) -> Result<Option<ServerAddrs>> {
     let text = flag
@@ -112,6 +139,17 @@ mod tests {
             Some(id)
         );
         assert_eq!(parse_identity("garbage"), None);
+    }
+
+    #[test]
+    fn allow_roundtrip_and_defaults() {
+        let off = Allow {
+            keyboard: false,
+            mouse: true,
+        };
+        assert_eq!(parse_allow("keyboard=off mouse=on\n"), off);
+        assert_eq!(parse_allow(""), Allow::default());
+        assert_eq!(parse_allow("garbage"), Allow::default());
     }
 
     #[test]

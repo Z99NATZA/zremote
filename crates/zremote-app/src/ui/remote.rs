@@ -318,11 +318,11 @@ impl Remote {
 fn input_notice(s: InputStatus) -> Option<&'static str> {
     Some(match (s.desktop, s.keyboard, s.mouse) {
         (DesktopInput::Starting, ..) | (DesktopInput::Ready, true, true) => return None,
-        (DesktopInput::NotGranted, ..) => "ปลายทางยังไม่อนุญาตให้ควบคุม: ดูได้อย่างเดียว",
-        (DesktopInput::Failed, ..) => "ปลายทางเปิดการควบคุมไม่ได้: ดูได้อย่างเดียว",
-        (DesktopInput::Ready, false, false) => "ปลายทางปิดคีย์บอร์ดและเมาส์",
-        (DesktopInput::Ready, false, true) => "ปลายทางปิดคีย์บอร์ด",
-        (DesktopInput::Ready, true, false) => "ปลายทางปิดเมาส์",
+        (DesktopInput::NotGranted, ..) => "คีย์บอร์ด / เมาส์ไปไม่ถึงปลายทาง: ปลายทางแชร์จอแบบดูอย่างเดียว",
+        (DesktopInput::Failed, ..) => "คีย์บอร์ด / เมาส์ไปไม่ถึงปลายทาง",
+        (DesktopInput::Ready, false, false) => "เจ้าของเครื่องปลายทางปิดคีย์บอร์ดและเมาส์",
+        (DesktopInput::Ready, false, true) => "เจ้าของเครื่องปลายทางปิดคีย์บอร์ด",
+        (DesktopInput::Ready, true, false) => "เจ้าของเครื่องปลายทางปิดเมาส์",
     })
 }
 
@@ -372,7 +372,7 @@ mod tests {
         assert!(input_notice(st(DesktopInput::Failed, true, true)).is_some());
         assert_eq!(
             input_notice(st(DesktopInput::Ready, true, false)),
-            Some("ปลายทางปิดเมาส์")
+            Some("เจ้าของเครื่องปลายทางปิดเมาส์")
         );
     }
 }

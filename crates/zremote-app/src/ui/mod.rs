@@ -85,6 +85,7 @@ impl App {
         {
             cfg.listen = listen;
         }
+        cfg.allow = crate::config::allow();
         let saved_identity = server.map(|_| crate::config::identity());
         cfg.rendezvous = server.zip(saved_identity.clone());
         let host = Host::start(cfg, move || wake());
@@ -189,8 +190,16 @@ impl App {
         match home_action {
             Some(HomeAction::Connect { target, pin }) => self.connect(target, pin),
             Some(HomeAction::KickController) => self.host.disconnect(),
-            Some(HomeAction::SetAllow(a)) => self.host.set_input_allow(a),
-            Some(HomeAction::RequestInputAgain) => self.host.request_input_again(),
+            Some(HomeAction::SetAllow(a)) => {
+                if self.host.set_input_allow(a) {
+                    self.home.allow_note = None;
+                    if let Err(e) = crate::config::save_allow(a) {
+                        tracing::warn!("cannot save keyboard / mouse switches: {e:#}");
+                    }
+                } else {
+                    self.home.allow_note = Some("อีกฝั่งกำลังใช้งานอยู่ เปิดกลับได้เมื่ออีกฝั่งหยุดขยับสักครู่".into());
+                }
+            }
             None => {}
         }
         if let Some(RemoteAction::Disconnect) = remote_action

@@ -58,8 +58,6 @@ pub struct Portal {
     sc: Screencast,
     session: Session<RemoteDesktop>,
     pub stream: StreamInfo,
-    /// The user allowed keyboard and mouse control (not just viewing the screen).
-    pub input: bool,
 }
 
 struct Opened {
@@ -67,7 +65,6 @@ struct Opened {
     sc: Screencast,
     session: Session<RemoteDesktop>,
     stream: StreamInfo,
-    input: bool,
     token: Option<String>,
 }
 
@@ -82,6 +79,17 @@ pub fn shared() -> Result<Arc<Portal>, PortalError> {
     let p = Arc::new(Portal::start()?);
     *slot = Arc::downgrade(&p);
     Ok(p)
+}
+
+/// Forget the remembered permission, so the next session shows the sharing dialog again.
+/// Used when keyboard / mouse turn out not to work ("Allow remote interaction" was off): the
+/// remembered answer would otherwise stay view only.
+pub fn forget_permission() {
+    if let Some(path) = token_path()
+        && std::fs::remove_file(&path).is_ok()
+    {
+        tracing::info!("forgot the saved screen sharing permission; the next session asks again");
+    }
 }
 
 fn token_path() -> Option<PathBuf> {
@@ -100,52 +108,26 @@ impl Portal {
             .build()
             .map_err(|e| PortalError::Portal(e.to_string()))?;
         let token = token_path().and_then(|p| std::fs::read_to_string(p).ok());
-        let had_token = token.is_some();
-        let mut started = Self::open_session(&rt, token)?;
-        if had_token && !started.input {
-            // A remembered grant without keyboard / mouse (e.g. "Allow remote interaction"
-            // was off once): it would stay view-only forever. Forget it and ask again.
-            tracing::warn!("saved portal permission has no keyboard / mouse access, asking again");
-            if let Some(path) = token_path() {
-                let _ = std::fs::remove_file(path);
-            }
-            let old = started.session;
-            let _ = run(
-                &rt,
-                async move { old.close().await.map_err(PortalError::from) },
-            );
-            started = Self::open_session(&rt, None)?;
-        }
         let Opened {
             rd,
             sc,
             session,
             stream,
-            input,
             token: new_token,
-        } = started;
-        if !input {
-            tracing::warn!(
-                "the desktop did not allow remote control of keyboard / mouse: view only \
-                 (turn on \"Allow remote interaction\" in the sharing dialog)"
-            );
-        }
-
-        // Only remember a grant that includes input, so a view-only answer is asked again.
-        if let (Some(path), Some(t), true) = (token_path(), new_token, input) {
+        } = Self::open_session(&rt, token)?;
+        if let (Some(path), Some(t)) = (token_path(), new_token) {
             let _ = std::fs::create_dir_all(path.parent().expect("has parent"));
             if let Err(e) = std::fs::write(&path, t) {
                 tracing::warn!("cannot save portal restore token: {e}");
             }
         }
-        tracing::info!(?stream, input, "portal session started");
+        tracing::info!(?stream, "portal session started");
         Ok(Self {
             rt: Some(rt),
             rd,
             sc,
             session,
             stream,
-            input,
         })
     }
 
@@ -188,10 +170,10 @@ impl Portal {
                 width: w as u32,
                 height: h as u32,
             };
-            let granted = started.devices();
-            tracing::debug!(?granted, "portal devices");
+            // Informational only: on GNOME 50 this came back without keyboard / pointer while
+            // control worked, so whether input works is only known by trying it.
+            tracing::debug!(granted = ?started.devices(), "portal devices");
             Ok(Opened {
-                input: granted.contains(DeviceType::KEYBOARD | DeviceType::POINTER),
                 token: started.restore_token().map(str::to_owned),
                 rd,
                 sc,

@@ -22,24 +22,28 @@ const VIDEO_QUEUE: usize = 2;
 const MIN_INFLIGHT: u64 = 2;
 const MAX_INFLIGHT: u64 = 8;
 
-/// Input state of the current session, shared with the UI: the host user's keyboard / mouse
-/// switches, whether the desktop lets us inject at all, and a "ask the desktop again" request.
-/// Every change is published to the client as `Control::InputStatus`.
+/// Keyboard / mouse state shared with the UI: the machine owner's switches (kept across
+/// sessions), whether input reaches the desktop, and when the controller last sent input.
+/// Every status change is published to the client as `Control::InputStatus`.
 pub(crate) struct InputControl {
     status: watch::Sender<InputStatus>,
-    reask: AtomicBool,
-}
-
-impl Default for InputControl {
-    fn default() -> Self {
-        Self {
-            status: watch::channel(InputStatus::default()).0,
-            reask: AtomicBool::new(false),
-        }
-    }
+    /// `clock::now_us()` of the last input event from the controller (0 = none yet).
+    last_remote_us: AtomicU64,
 }
 
 impl InputControl {
+    pub(crate) fn new(allow: Allow) -> Self {
+        Self {
+            status: watch::channel(InputStatus {
+                keyboard: allow.keyboard,
+                mouse: allow.mouse,
+                ..InputStatus::default()
+            })
+            .0,
+            last_remote_us: AtomicU64::new(0),
+        }
+    }
+
     pub(crate) fn status(&self) -> InputStatus {
         *self.status.borrow()
     }
@@ -72,29 +76,24 @@ impl InputControl {
         });
     }
 
-    /// Ask the desktop for keyboard / mouse permission again. Only acts while it said no.
-    pub(crate) fn request_again(&self) {
-        if self.status().desktop == DesktopInput::NotGranted {
-            self.reask.store(true, Ordering::SeqCst);
+    /// Microseconds since the controller last sent any input, if it ever did.
+    pub(crate) fn since_remote_input_us(&self) -> Option<u64> {
+        match self.last_remote_us.load(Ordering::Relaxed) {
+            0 => None,
+            t => Some(clock::now_us().saturating_sub(t)),
         }
     }
 
-    fn take_reask(&self) -> bool {
-        self.reask.swap(false, Ordering::SeqCst)
-    }
-
-    /// A new session starts with everything allowed, input not set up yet.
-    pub(crate) fn reset(&self) {
-        self.reask.store(false, Ordering::SeqCst);
-        self.status.send_replace(InputStatus::default());
+    /// A new session: input is not set up yet. The owner's switches stay as they are.
+    pub(crate) fn session_started(&self) {
+        self.last_remote_us.store(0, Ordering::Relaxed);
+        self.set_desktop(DesktopInput::Starting);
     }
 }
 
 struct Pipeline {
     stop: AtomicBool,
     input: Arc<InputControl>,
-    /// Bumped when capture re-opened the desktop session, so input tries to start again.
-    desktop_gen: AtomicU64,
     force_keyframe: AtomicBool,
     /// Frames handed to the network / acknowledged by the client / allowed in flight.
     sent: AtomicU64,
@@ -158,7 +157,6 @@ pub async fn run(
     let pipe = Arc::new(Pipeline {
         stop: AtomicBool::new(false),
         input,
-        desktop_gen: AtomicU64::new(0),
         force_keyframe: AtomicBool::new(false),
         sent: AtomicU64::new(0),
         acked: AtomicU64::new(0),
@@ -311,15 +309,6 @@ fn capture_loop(mut cap: Box<dyn Capturer>, backend: Backend, p: &Pipeline, fps:
         }
         next = Instant::now() + interval;
 
-        if p.input.take_reask() && backend == Backend::Wayland {
-            // Keyboard / mouse permission belongs to the desktop session that capture holds:
-            // close it and start a new one, which asks the user again.
-            drop(cap);
-            match reopen_desktop(backend, p) {
-                Some(c) => cap = c,
-                None => return,
-            }
-        }
         if let Some(old) = p.recycled.try_take() {
             cap.recycle(old);
         }
@@ -342,26 +331,6 @@ fn capture_loop(mut cap: Box<dyn Capturer>, backend: Backend, p: &Pipeline, fps:
                 p.stop.store(true, Ordering::SeqCst);
                 return;
             }
-        }
-    }
-}
-
-/// Start a new desktop session (shows the permission dialog). No retries: each would ask the
-/// user again. On failure the session ends, as there is no screen to send.
-fn reopen_desktop(backend: Backend, p: &Pipeline) -> Option<Box<dyn Capturer>> {
-    p.input.set_desktop(DesktopInput::Starting);
-    match zremote_capture::open(backend) {
-        Ok(c) => {
-            let (w, h) = c.size();
-            p.size.store(pack(w, h), Ordering::SeqCst);
-            p.force_keyframe.store(true, Ordering::SeqCst);
-            p.desktop_gen.fetch_add(1, Ordering::SeqCst);
-            Some(c)
-        }
-        Err(e) => {
-            tracing::error!("asking the desktop again failed: {e}");
-            p.stop.store(true, Ordering::SeqCst);
-            None
         }
     }
 }
@@ -471,91 +440,86 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
     }
 }
 
-fn open_injector(backend: zremote_input::Backend, p: &Pipeline) -> Option<Box<dyn InputInjector>> {
-    match zremote_input::open(backend) {
-        Ok(i) => {
-            tracing::info!(?backend, "input ready");
-            p.input.set_desktop(DesktopInput::Ready);
-            Some(i)
-        }
-        Err(e) => {
-            tracing::error!("input disabled: {e}");
-            p.input.set_desktop(match e {
-                InputError::NotGranted | InputError::PermissionDenied => DesktopInput::NotGranted,
-                _ => DesktopInput::Failed,
-            });
-            None
-        }
-    }
-}
-
 fn inject_loop(backend: Backend, p: &Pipeline, rx: mpsc::Receiver<InputEvent>) {
     let input_backend = match backend {
         Backend::Dxgi => zremote_input::Backend::SendInput,
         Backend::X11 => zremote_input::Backend::XTest,
         Backend::Wayland => zremote_input::Backend::WaylandPortal,
     };
-    // Without an injector the session is view only; events are dropped until the desktop
-    // session is renewed (the host user asked for permission again) and opening succeeds.
-    let mut injector: Option<Box<dyn InputInjector>> = None;
-    let mut tried_gen = None;
+    let mut injector: Box<dyn InputInjector> = match zremote_input::open(input_backend) {
+        Ok(i) => i,
+        Err(e) => {
+            tracing::error!("input disabled: {e}");
+            p.input.set_desktop(DesktopInput::Failed);
+            // Keep draining so the network side doesn't error; view-only session.
+            while let Ok(_ev) = rx.recv() {
+                p.input
+                    .last_remote_us
+                    .store(clock::now_us(), Ordering::Relaxed);
+            }
+            return;
+        }
+    };
+    tracing::info!(backend = ?input_backend, "input ready");
+    p.input.set_desktop(DesktopInput::Ready);
     let mut held = Held::new();
     let mut batch = Vec::new();
     let mut size = 0u64;
     let mut failures = 0u64;
+    // What the last injected event showed: does input reach the desktop?
+    let mut desktop = DesktopInput::Ready;
     let mut flush = |inj: &mut Box<dyn InputInjector>, batch: &mut Vec<InputEvent>| {
         for ev in batch.drain(..) {
-            if let Err(e) = inj.inject(&ev) {
-                // Visible, but not one line per mouse move.
-                failures += 1;
-                if failures.is_power_of_two() {
-                    tracing::warn!(failures, "inject {ev:?}: {e}");
+            let now = match inj.inject(&ev) {
+                Ok(()) => DesktopInput::Ready,
+                Err(e) => {
+                    // Visible, but not one line per mouse move.
+                    failures += 1;
+                    if failures.is_power_of_two() {
+                        tracing::warn!(failures, "inject {ev:?}: {e}");
+                    }
+                    match e {
+                        InputError::NotGranted | InputError::PermissionDenied => {
+                            DesktopInput::NotGranted
+                        }
+                        _ => DesktopInput::Failed,
+                    }
                 }
+            };
+            if now != desktop {
+                desktop = now;
+                p.input.set_desktop(now);
             }
         }
     };
     loop {
-        let generation = p.desktop_gen.load(Ordering::SeqCst);
-        if injector.is_none() && tried_gen != Some(generation) {
-            tried_gen = Some(generation);
-            injector = open_injector(input_backend, p);
-            size = 0;
-        }
         let event = rx.recv_timeout(Duration::from_millis(100));
-        let Some(inj) = injector.as_mut() else {
-            match event {
-                Ok(_) => continue,
-                Err(mpsc::RecvTimeoutError::Timeout) if !p.stop.load(Ordering::Relaxed) => {
-                    continue;
-                }
-                Err(_) => return,
-            }
-        };
         // Switched off (here or while waiting): let go of anything the controller holds.
         let allow = p.input.allow();
         held.restrict(allow, &mut batch);
         match event {
             Ok(ev) => {
+                p.input
+                    .last_remote_us
+                    .store(clock::now_us(), Ordering::Relaxed);
                 let s = p.size.load(Ordering::Relaxed);
                 if s != size {
                     size = s;
                     let (w, h) = unpack(s);
-                    inj.set_screen_size(w, h);
+                    injector.set_screen_size(w, h);
                 }
                 if allow.permits(&ev) {
                     held.filter(ev, &mut batch);
                 }
-                flush(inj, &mut batch);
+                flush(&mut injector, &mut batch);
             }
             Err(mpsc::RecvTimeoutError::Timeout) if !p.stop.load(Ordering::Relaxed) => {
-                flush(inj, &mut batch);
+                flush(&mut injector, &mut batch);
             }
             Err(_) => break,
         }
     }
     // Session over: never leave keys or buttons stuck on this machine.
-    if let Some(inj) = injector.as_mut() {
-        held.release_all(&mut batch);
-        flush(inj, &mut batch);
-    }
+    held.release_all(&mut batch);
+    flush(&mut injector, &mut batch);
 }

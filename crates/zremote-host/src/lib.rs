@@ -39,6 +39,8 @@ pub struct HostConfig {
     pub name: String,
     /// Register with a rendezvous server to be reachable by ID over the internet.
     pub rendezvous: Option<(ServerAddrs, Identity)>,
+    /// The owner's keyboard / mouse switches to start with (the app saves them).
+    pub allow: Allow,
 }
 
 impl HostConfig {
@@ -49,9 +51,14 @@ impl HostConfig {
             fps: 30,
             name: zremote_net::local_name(),
             rendezvous: None,
+            allow: Allow::default(),
         }
     }
 }
+
+/// Turning a switch back on is refused for this long after the controller's last input, so
+/// the controller cannot click the switch on through this machine's own window.
+const REMOTE_QUIET_US: u64 = 1_500_000;
 
 /// What the UI shows about the host side.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,13 +75,12 @@ pub enum HostState {
     Failed(String),
 }
 
-#[derive(Default)]
 struct Shared {
     state: Mutex<Option<HostState>>,
     /// Registered identity (ID may change if the old one was taken).
     identity: Mutex<Option<Identity>>,
     online: AtomicBool,
-    /// Keyboard / mouse switches and desktop permission; reset for every new session.
+    /// Owner's keyboard / mouse switches (kept across sessions) and whether input works.
     input: Arc<session::InputControl>,
     /// Set by the UI to drop the current session.
     kick: AtomicBool,
@@ -90,7 +96,14 @@ pub struct Host {
 impl Host {
     /// Start listening in the background. `on_change` is called whenever [`Host::state`] changes.
     pub fn start(config: HostConfig, on_change: impl Fn() + Send + Sync + 'static) -> Self {
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            state: Mutex::default(),
+            identity: Mutex::default(),
+            online: AtomicBool::new(false),
+            input: Arc::new(session::InputControl::new(config.allow)),
+            kick: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+        });
         let s = shared.clone();
         let thread = std::thread::Builder::new()
             .name("zremote-host".into())
@@ -153,15 +166,22 @@ impl Host {
         self.shared.input.status()
     }
 
-    /// Takes effect at once; held keys / buttons of a switched-off kind are released.
-    pub fn set_input_allow(&self, allow: Allow) {
+    /// The owner's keyboard / mouse switches. Takes effect at once; held keys / buttons of a
+    /// switched-off kind are released. Turning a switch *on* is refused (returns false) while
+    /// the controller is using this machine: their click could be what turned it on.
+    pub fn set_input_allow(&self, allow: Allow) -> bool {
+        let now = self.shared.input.allow();
+        let turns_on = (allow.keyboard && !now.keyboard) || (allow.mouse && !now.mouse);
+        let remote_busy = self
+            .shared
+            .input
+            .since_remote_input_us()
+            .is_some_and(|us| us < REMOTE_QUIET_US);
+        if turns_on && remote_busy && matches!(self.state(), HostState::Connected { .. }) {
+            return false;
+        }
         self.shared.input.set_allow(allow);
-    }
-
-    /// The desktop said no to keyboard / mouse (Wayland: "Allow remote interaction" was off):
-    /// ask again. Shows the desktop's sharing dialog; the screen pauses until it is answered.
-    pub fn request_input_again(&self) {
-        self.shared.input.request_again();
+        true
     }
 
     /// End the current session (the "disconnect" button).
@@ -294,7 +314,7 @@ async fn serve(
         }
         let peer_addr = conn.remote_address();
         tracing::info!(%peer_addr, peer = %auth.peer_name, "session started");
-        shared.input.reset();
+        shared.input.session_started();
         notify(HostState::Connected {
             peer_name: auth.peer_name.clone(),
             peer_addr,

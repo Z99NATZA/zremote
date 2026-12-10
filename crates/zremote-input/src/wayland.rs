@@ -10,15 +10,13 @@ use crate::{InputError, InputInjector, WheelAccumulator};
 
 pub fn open() -> Result<Box<dyn InputInjector>, InputError> {
     let portal = zremote_portal::shared().map_err(map_err)?;
-    if !portal.input {
-        return Err(InputError::NotGranted);
-    }
     let (width, height) = (portal.stream.width, portal.stream.height);
     Ok(Box::new(PortalInput {
         portal,
         width,
         height,
         wheel: WheelAccumulator::default(),
+        forgot: false,
     }))
 }
 
@@ -35,6 +33,8 @@ struct PortalInput {
     width: u32,
     height: u32,
     wheel: WheelAccumulator,
+    /// The saved permission was dropped after a refused call (do it once).
+    forgot: bool,
 }
 
 /// linux/input-event-codes.h
@@ -76,6 +76,18 @@ impl InputInjector for PortalInput {
             },
             InputEvent::ReleaseAll => Ok(()),
         }
-        .map_err(map_err)
+        .map_err(|e| match e {
+            // The session exists but the desktop refuses input: it was shared view only
+            // ("Allow remote interaction" off). Forget that answer so the next session asks.
+            PortalError::Portal(msg) => {
+                if !self.forgot {
+                    self.forgot = true;
+                    zremote_portal::forget_permission();
+                }
+                tracing::debug!("portal refused input: {msg}");
+                InputError::NotGranted
+            }
+            other => map_err(other),
+        })
     }
 }

@@ -29,10 +29,11 @@ pub enum InputError {
     Unsupported(Backend),
     #[error("user denied input permission")]
     PermissionDenied,
-    /// The desktop shares the screen but not keyboard / mouse (Wayland portal).
+    /// The desktop refused the input (Wayland: shared view only, "Allow remote interaction"
+    /// was off). The next session asks again.
     #[error(
-        "the desktop shares the screen but not keyboard / mouse \
-         (turn on \"Allow remote interaction\" when asked)"
+        "the desktop refused keyboard / mouse input \
+         (reconnect and turn on \"Allow remote interaction\" when asked)"
     )]
     NotGranted,
     #[error("{0}")]
