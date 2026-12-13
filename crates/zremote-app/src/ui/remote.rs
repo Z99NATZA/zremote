@@ -89,10 +89,12 @@ impl Remote {
                         gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
                     }
                     gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                    // Plain RGBA8, not SRGB8_ALPHA8: egui_glow samples in gamma space with
+                    // FRAMEBUFFER_SRGB off, so an sRGB texture would darken mid-tones (~gamma 2.2).
                     gl.tex_image_2d(
                         glow::TEXTURE_2D,
                         0,
-                        glow::SRGB8_ALPHA8 as i32,
+                        glow::RGBA8 as i32,
                         size[0] as i32,
                         size[1] as i32,
                         0,
