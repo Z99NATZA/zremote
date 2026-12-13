@@ -4,6 +4,7 @@
 
 - ใช้เมื่อต้องการเชื่อมต่อด้วย **ID 9 หลัก** ผ่าน internet (อยู่หลัง NAT ทั้งคู่)
 - รันบนเครื่องที่มี IP สาธารณะ: `zremote-server` เปิด **UDP 21116** (signaling, QUIC) และ **UDP 21117** (rendezvous + relay)
+- อยู่เครือข่ายเดียวกัน (public IP เดียวกัน) → ต่อผ่าน LAN ก่อน ≤ 0.8 s
 - พยายามต่อตรง (hole punching) ก่อน ≤ 2.5 s ไม่ได้ค่อยใช้ relay
 - server **อ่านข้อมูล session ไม่ได้**: ภาพ/input เข้ารหัส TLS + PIN PAKE ระหว่างปลายทางเท่านั้น
 
@@ -32,8 +33,9 @@ relay port = signal port + 1
 
 ```
 client ── Connect{id, session} ──► server ── Incoming{session} ──► host
-ทั้งคู่: UDP Punch{session, role} ──► server      (server เห็น public address)
-         ◄── Peer{addr}                            (ได้ address ของอีกฝั่ง)
+ทั้งคู่: UDP Punch{session, role, local} ──► server (server เห็น public address)
+         ◄── Peer{addr, local}                     (ได้ address ของอีกฝั่ง; local เฉพาะเมื่อ public IP เดียวกัน)
+client QUIC ──────────────────────────► host local (LAN เดียวกัน ≤ 0.8 s)
          Probe ──► peer                            (เปิด NAT ทั้งสองฝั่ง)
 client QUIC ──────────────────────────► host       (ต่อตรง ≤ 2.5 s)
 ไม่ได้: RelayBind{session} ──► server แล้ว client ต่อ QUIC มาที่ server
@@ -52,7 +54,7 @@ client QUIC ──────────────────────�
 
 ### Packet บน UDP
 
-- rendezvous: `[00 'Z' 'R' '1'][postcard(Udp)]` — byte แรก `0x00` ไม่มีทางเป็น QUIC (QUIC ต้องมี bit 0x40)
+- rendezvous: `[00 'Z' 'R' '2'][postcard(Udp)]` (เลขท้าย = version ของ rendezvous; 2 เพิ่ม local address ใน `Punch` / `Peer`) — byte แรก `0x00` ไม่มีทางเป็น QUIC (QUIC ต้องมี bit 0x40)
 - packet อื่นจาก address ที่ bind relay แล้ว → ส่งต่อให้คู่ของมัน
 
 ### ความปลอดภัยและการป้องกัน
