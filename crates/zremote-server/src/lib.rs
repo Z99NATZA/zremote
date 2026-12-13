@@ -406,7 +406,12 @@ mod tests {
 
         let different = state_with_session();
         punch(&different, Role::Host, "203.0.113.7:4000", "10.0.0.2:4000");
-        let r = punch(&different, Role::Client, "198.51.100.9:5000", "10.0.0.3:5000");
+        let r = punch(
+            &different,
+            Role::Client,
+            "198.51.100.9:5000",
+            "10.0.0.3:5000",
+        );
         assert_eq!(peer_locals(&r), [None, None]);
     }
 }

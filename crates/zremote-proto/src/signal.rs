@@ -148,7 +148,12 @@ mod tests {
         let m = Udp::Punch {
             session: [7; 16],
             role: Role::Host,
-            local: Some("192.168.1.5:4000".parse::<std::net::SocketAddr>().unwrap().into()),
+            local: Some(
+                "192.168.1.5:4000"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap()
+                    .into(),
+            ),
         };
         assert_eq!(decode_udp(&encode_udp(&m)), Some(m));
         // A QUIC long-header Initial packet: first byte 0b11xx_xxxx.
