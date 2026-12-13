@@ -105,5 +105,55 @@ pub fn to_windows(key: KeyCode) -> Option<WinKey> {
 #[rustfmt::skip]
 const LETTERS: [u16; 26] = [
     0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, // A..M
-    0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x15, 0x2D, 0x11, 0x2C, // N..Z
+    0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C, // N..Z
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan(hid: u16) -> Option<WinKey> {
+        to_windows(KeyCode(hid))
+    }
+
+    /// Each letter row of a physical keyboard has consecutive set-1 scan codes;
+    /// checked by row so a mistake in `LETTERS` can't hide behind itself.
+    #[test]
+    fn letters_follow_keyboard_rows() {
+        let rows: [(&str, u16); 3] = [("QWERTYUIOP", 0x10), ("ASDFGHJKL", 0x1E), ("ZXCVBNM", 0x2C)];
+        let mut seen = 0;
+        for (row, first) in rows {
+            for (i, ch) in row.bytes().enumerate() {
+                let hid = 0x04 + u16::from(ch - b'A');
+                let want = WinKey::Scan {
+                    code: first + i as u16,
+                    extended: false,
+                };
+                assert_eq!(scan(hid), Some(want), "letter {}", ch as char);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 26);
+    }
+
+    #[test]
+    fn digits_and_navigation() {
+        for (i, hid) in (0x1E..=0x27).enumerate() {
+            let want = WinKey::Scan {
+                code: 0x02 + i as u16,
+                extended: false,
+            };
+            assert_eq!(scan(hid), Some(want), "digit hid {hid:#x}");
+        }
+        let ext = |code| {
+            Some(WinKey::Scan {
+                code,
+                extended: true,
+            })
+        };
+        assert_eq!(scan(0x52), ext(0x48)); // Up
+        assert_eq!(scan(0x51), ext(0x50)); // Down
+        assert_eq!(scan(0x50), ext(0x4B)); // Left
+        assert_eq!(scan(0x4F), ext(0x4D)); // Right
+    }
+}
