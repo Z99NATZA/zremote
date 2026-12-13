@@ -91,3 +91,25 @@ const LETTERS: [u16; 26] = [
     30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, // A..M
     49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44, // N..Z
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checked against the physical keyboard rows, not against the table itself.
+    #[test]
+    fn letters_follow_keyboard_rows() {
+        let rows: [(&str, u16); 3] = [("QWERTYUIOP", 16), ("ASDFGHJKL", 30), ("ZXCVBNM", 44)];
+        for (row, first) in rows {
+            for (i, letter) in row.bytes().enumerate() {
+                let hid = KeyCode(0x04 + u16::from(letter - b'A'));
+                assert_eq!(
+                    to_evdev(hid),
+                    Some(first + i as u16),
+                    "letter {}",
+                    letter as char
+                );
+            }
+        }
+    }
+}
