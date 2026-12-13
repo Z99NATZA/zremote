@@ -1,6 +1,6 @@
 //! Home screen: this machine's address + PIN, and a form to connect elsewhere.
 
-use egui::{Align, Layout, RichText};
+use egui::{Align, Align2, Layout, RichText};
 use zremote_client::Target;
 use zremote_host::{Allow, DesktopInput, HostState, InputStatus};
 use zremote_net::rendezvous::ServerAddrs;
@@ -131,15 +131,19 @@ impl Home {
                 ui.horizontal(|ui| {
                     let a = ui.add_sized(
                         [220.0, 34.0],
-                        egui::TextEdit::singleline(&mut self.addr).hint_text(if server.is_some() {
-                            "ID หรือ IP"
-                        } else {
-                            "IP"
-                        }),
+                        egui::TextEdit::singleline(&mut self.addr)
+                            .align(Align2::LEFT_CENTER)
+                            .hint_text(if server.is_some() {
+                                "ID หรือ IP"
+                            } else {
+                                "IP"
+                            }),
                     );
                     let p = ui.add_sized(
                         [110.0, 34.0],
-                        egui::TextEdit::singleline(&mut self.pin).hint_text("PIN"),
+                        egui::TextEdit::singleline(&mut self.pin)
+                            .align(Align2::LEFT_CENTER)
+                            .hint_text("PIN"),
                     );
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     submit |= (a.lost_focus() || p.lost_focus()) && enter;
