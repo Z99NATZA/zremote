@@ -21,6 +21,9 @@ const VIDEO_QUEUE: usize = 2;
 /// Unacknowledged frames allowed on the wire: enough to cover one RTT, never a backlog.
 const MIN_INFLIGHT: u64 = 2;
 const MAX_INFLIGHT: u64 = 8;
+/// Screen unchanged this long after frames sent at a lowered bitrate: send it once more as a
+/// full-bitrate keyframe so text turns sharp (re-sending it as a P-frame barely helps).
+const STILL_REFRESH: Duration = Duration::from_millis(300);
 
 /// Keyboard / mouse state shared with the UI: the machine owner's switches (kept across
 /// sessions), whether input reaches the desktop, and when the controller last sent input.
@@ -364,6 +367,10 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
     let mut enc_size = (0, 0);
     // After the encoder skips a frame (rate control), don't retry before the next frame slot.
     let mut retry_at: Option<Instant> = None;
+    // Last frame sent, kept for the still-screen refresh, and whether it still needs one.
+    let mut last: Option<zremote_proto::RawFrame> = None;
+    let mut last_at = Instant::now();
+    let mut needs_refresh = false;
     while !p.stop.load(Ordering::Relaxed) {
         // Backpressure: wait for network room *before* taking a frame, so we always
         // encode the newest screen and never drop the final state.
@@ -393,6 +400,25 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
         }
         retry_at = None;
         let Some(frame) = p.frames.take_timeout(Duration::from_millis(100)) else {
+            if needs_refresh
+                && last_at.elapsed() >= STILL_REFRESH
+                && let (Some(enc), Some(r), Some(f)) =
+                    (encoder.as_mut(), rate.as_ref(), last.as_mut())
+            {
+                needs_refresh = false;
+                let lowered = enc.bitrate();
+                enc.set_bitrate(r.max());
+                f.capture_us = zremote_proto::clock::now_us();
+                let refreshed = enc.encode(f, true);
+                enc.set_bitrate(lowered);
+                if let Ok(Some(ef)) = refreshed {
+                    tracing::debug!(bytes = ef.data.len(), "still-screen refresh");
+                    p.sent.fetch_add(1, Ordering::SeqCst);
+                    if tx.blocking_send(ef).is_err() {
+                        return;
+                    }
+                }
+            }
             continue;
         };
         if encoder.is_none() || enc_size != (frame.width, frame.height) {
@@ -403,6 +429,11 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
                     encoder = Some(e);
                     rate = Some(RateController::new(cfg.bitrate_bps, Instant::now()));
                     enc_size = (frame.width, frame.height);
+                    // A frame of the old size cannot be refreshed with the new encoder.
+                    needs_refresh = false;
+                    if let Some(old) = last.take() {
+                        p.recycled.put(old);
+                    }
                 }
                 Err(e) => {
                     tracing::error!("encoder: {e}");
@@ -415,7 +446,11 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
         let key = p.force_keyframe.swap(false, Ordering::SeqCst);
         match enc.encode(&frame, key) {
             Ok(Some(f)) => {
-                p.recycled.put(frame);
+                needs_refresh = rate.as_ref().is_some_and(|r| enc.bitrate() < r.max());
+                last_at = Instant::now();
+                if let Some(old) = last.replace(frame) {
+                    p.recycled.put(old);
+                }
                 p.sent.fetch_add(1, Ordering::SeqCst);
                 if tx.blocking_send(f).is_err() {
                     return;

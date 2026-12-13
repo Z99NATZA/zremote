@@ -35,6 +35,11 @@ impl RateController {
         self.current
     }
 
+    /// The starting (best-quality) bitrate.
+    pub fn max(&self) -> u32 {
+        self.max
+    }
+
     /// Time the encoder spent waiting for acknowledgements.
     pub fn record_blocked(&mut self, d: Duration) {
         self.blocked += d;
