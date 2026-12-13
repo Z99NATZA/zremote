@@ -392,10 +392,13 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
             }
         }
         if tx.capacity() == 0 || gate_full || retry_at.is_some_and(|t| Instant::now() < t) {
-            if gate_full && let Some(r) = rate.as_mut() {
-                r.record_blocked(Duration::from_millis(1));
-            }
+            // Count the time actually slept: a 1 ms sleep lasts ~1.7 ms on Windows, and
+            // undercounting it hides congestion from the rate controller.
+            let t = Instant::now();
             std::thread::sleep(Duration::from_millis(1));
+            if gate_full && let Some(r) = rate.as_mut() {
+                r.record_blocked(t.elapsed());
+            }
             continue;
         }
         retry_at = None;
