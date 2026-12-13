@@ -11,7 +11,8 @@
 use serde::{Deserialize, Serialize};
 
 /// First bytes of every rendezvous UDP packet (first byte 0x00 is never valid QUIC).
-pub const UDP_MAGIC: [u8; 4] = *b"\x00ZR1";
+/// The last byte is the rendezvous version: 2 added local addresses to `Punch` / `Peer`.
+pub const UDP_MAGIC: [u8; 4] = *b"\x00ZR2";
 
 pub const DEFAULT_SIGNAL_PORT: u16 = 21116;
 pub const DEFAULT_RELAY_PORT: u16 = 21117;
@@ -90,9 +91,15 @@ pub enum FromServer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Udp {
     /// "This socket belongs to `role` of `session`" — the server notes the public address.
-    Punch { session: SessionId, role: Role },
-    /// Server → peer: the other side's public address.
-    Peer { addr: Addr },
+    /// `local` = this socket's address on its own network (e.g. the Wi-Fi IP).
+    Punch {
+        session: SessionId,
+        role: Role,
+        local: Option<Addr>,
+    },
+    /// Server → peer: the other side's public address, and its local address when both
+    /// sides share a public IP (same network: connect over the LAN, not out and back).
+    Peer { addr: Addr, local: Option<Addr> },
     /// Peer → peer through the NAT hole (ignored by QUIC).
     Probe,
     /// Ask the server to forward packets between the two peers of `session`.
@@ -141,6 +148,7 @@ mod tests {
         let m = Udp::Punch {
             session: [7; 16],
             role: Role::Host,
+            local: Some("192.168.1.5:4000".parse::<std::net::SocketAddr>().unwrap().into()),
         };
         assert_eq!(decode_udp(&encode_udp(&m)), Some(m));
         // A QUIC long-header Initial packet: first byte 0b11xx_xxxx.

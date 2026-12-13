@@ -78,6 +78,8 @@ struct Session {
     created: Instant,
     host: Option<SocketAddr>,
     client: Option<SocketAddr>,
+    host_local: Option<signal::Addr>,
+    client_local: Option<signal::Addr>,
     relay_host: Option<SocketAddr>,
     relay_client: Option<SocketAddr>,
 }
@@ -222,6 +224,8 @@ fn handle(
                     created: now,
                     host: None,
                     client: None,
+                    host_local: None,
+                    client_local: None,
                     relay_host: None,
                     relay_client: None,
                 },
@@ -264,21 +268,40 @@ async fn serve_udp(sock: Arc<UdpSocket>, state: Shared) {
 fn rendezvous(state: &Shared, msg: Udp, from: SocketAddr) -> Vec<(SocketAddr, Udp)> {
     let mut st = lock(state);
     match msg {
-        Udp::Punch { session, role } => {
+        Udp::Punch {
+            session,
+            role,
+            local,
+        } => {
             let Some(s) = st.sessions.get_mut(&session) else {
                 return vec![];
             };
             match role {
-                Role::Host => s.host = Some(from),
-                Role::Client => s.client = Some(from),
+                Role::Host => (s.host, s.host_local) = (Some(from), local),
+                Role::Client => (s.client, s.client_local) = (Some(from), local),
             }
-            match (s.host, s.client) {
-                (Some(h), Some(c)) => vec![
-                    (h, Udp::Peer { addr: c.into() }),
-                    (c, Udp::Peer { addr: h.into() }),
-                ],
-                _ => vec![],
-            }
+            let (Some(h), Some(c)) = (s.host, s.client) else {
+                return vec![];
+            };
+            // Local addresses only mean something to a peer on the same network.
+            let same_network = h.ip() == c.ip();
+            let local_of = |a: Option<signal::Addr>| a.filter(|_| same_network);
+            vec![
+                (
+                    h,
+                    Udp::Peer {
+                        addr: c.into(),
+                        local: local_of(s.client_local),
+                    },
+                ),
+                (
+                    c,
+                    Udp::Peer {
+                        addr: h.into(),
+                        local: local_of(s.host_local),
+                    },
+                ),
+            ]
         }
         Udp::RelayBind { session, role } => {
             let Some(s) = st.sessions.get_mut(&session) else {
@@ -322,4 +345,68 @@ fn collect_garbage(state: &Shared) {
         h.offline_since
             .is_none_or(|t| now.duration_since(t) < ID_RESERVATION)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn punch(state: &Shared, role: Role, from: &str, local: &str) -> Vec<(SocketAddr, Udp)> {
+        let local: SocketAddr = local.parse().unwrap();
+        rendezvous(
+            state,
+            Udp::Punch {
+                session: [1; 16],
+                role,
+                local: Some(local.into()),
+            },
+            from.parse().unwrap(),
+        )
+    }
+
+    fn state_with_session() -> Shared {
+        let state = Shared::default();
+        lock(&state).sessions.insert(
+            [1; 16],
+            Session {
+                created: Instant::now(),
+                host: None,
+                client: None,
+                host_local: None,
+                client_local: None,
+                relay_host: None,
+                relay_client: None,
+            },
+        );
+        state
+    }
+
+    fn peer_locals(replies: &[(SocketAddr, Udp)]) -> Vec<Option<SocketAddr>> {
+        replies
+            .iter()
+            .map(|(_, m)| match m {
+                Udp::Peer { local, .. } => local.map(Into::into),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn local_addresses_only_shared_behind_the_same_public_ip() {
+        let same = state_with_session();
+        punch(&same, Role::Host, "203.0.113.7:4000", "10.0.0.2:4000");
+        let r = punch(&same, Role::Client, "203.0.113.7:5000", "10.0.0.3:5000");
+        assert_eq!(
+            peer_locals(&r),
+            [
+                Some("10.0.0.3:5000".parse().unwrap()),
+                Some("10.0.0.2:4000".parse().unwrap())
+            ]
+        );
+
+        let different = state_with_session();
+        punch(&different, Role::Host, "203.0.113.7:4000", "10.0.0.2:4000");
+        let r = punch(&different, Role::Client, "198.51.100.9:5000", "10.0.0.3:5000");
+        assert_eq!(peer_locals(&r), [None, None]);
+    }
 }

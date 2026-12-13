@@ -5,6 +5,7 @@
 //! both:  UDP Punch{session}  ──► server  (server learns public addresses)
 //!        ◄── Peer{addr}                  (each learns the other's)
 //!        Probe ──► peer                  (opens both NATs)
+//! client QUIC ──────────────────────────► host            (same network: LAN address first)
 //! client QUIC ──────────────────────────► host            (direct, ≤ 2.5 s)
 //! else:  RelayBind{session} ──► server, QUIC via server   (server forwards UDP blindly)
 //! ```
@@ -25,6 +26,8 @@ use crate::{FramedRecv, FramedSend, NetError, endpoint};
 
 const PUNCH_TIMEOUT: Duration = Duration::from_secs(5);
 const DIRECT_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Same network: a LAN handshake takes a few ms, so give up quickly if it is not there.
+const LAN_TIMEOUT: Duration = Duration::from_millis(800);
 const HOST_WAIT: Duration = Duration::from_secs(15);
 
 /// Where the rendezvous server listens.
@@ -127,16 +130,26 @@ pub async fn host_accept(server: ServerAddrs, session: SessionId) -> Result<Conn
     // Direct path.
     let direct = async {
         let sock = fresh_socket(server.relay).await?;
-        let peer = punch(&sock, server.relay, session, Role::Host).await?;
+        let (peer, peer_local) = punch(&sock, server.relay, session, Role::Host).await?;
         probe(&sock, peer).await;
+        if let Some(local) = peer_local {
+            probe(&sock, local).await;
+        }
         let ep = Endpoint::new(
             EndpointConfig::default(),
             Some(cfg.clone()),
             sock.into_std()?,
             runtime(),
         )?;
-        // Keep poking the client's NAT while we wait for its QUIC Initial.
-        let keepalive = keep_probing(peer, &ep);
+        // Keep poking the client's NAT (and our own firewall, for a LAN client) while we
+        // wait for its QUIC Initial.
+        let keepalive = async {
+            tokio::join!(keep_probing(peer, &ep), async {
+                if let Some(local) = peer_local {
+                    keep_probing(local, &ep).await;
+                }
+            });
+        };
         accept_one(&ep, keepalive).await.map(|c| (c, ep))
     };
     // Relay path, bound right away so the client can use it as soon as direct fails.
@@ -211,11 +224,28 @@ pub async fn client_connect(
     let sock = fresh_socket(server.relay).await?;
     if try_direct {
         match punch(&sock, server.relay, session, Role::Client).await {
-            Ok(peer) => {
+            Ok((peer, peer_local)) => {
                 probe(&sock, peer).await;
                 let mut ep =
                     Endpoint::new(EndpointConfig::default(), None, sock.into_std()?, runtime())?;
                 ep.set_default_client_config(client_cfg.clone());
+                // Same network: straight across the LAN instead of out to the internet and
+                // back. One attempt at a time, so the host accepts the one we use.
+                if let Some(local) = peer_local.filter(|l| *l != peer) {
+                    match tokio::time::timeout(LAN_TIMEOUT, async {
+                        Ok::<_, NetError>(ep.connect(local, "zremote")?.await?)
+                    })
+                    .await
+                    {
+                        Ok(Ok(conn)) => {
+                            tracing::info!(%local, "connected over the local network");
+                            sig_conn.close(0u32.into(), b"done");
+                            return Ok((ep, conn, false));
+                        }
+                        Ok(Err(e)) => tracing::info!("local network connection failed: {e}"),
+                        Err(_) => tracing::info!("local network connection timed out"),
+                    }
+                }
                 match tokio::time::timeout(DIRECT_TIMEOUT, async {
                     Ok::<_, NetError>(ep.connect(peer, "zremote")?.await?)
                 })
@@ -263,14 +293,20 @@ async fn fresh_socket(server: SocketAddr) -> Result<UdpSocket, NetError> {
     Ok(UdpSocket::bind(bind).await?)
 }
 
-/// Register this socket for `session`/`role` and wait for the peer's public address.
+/// Register this socket for `session`/`role` and wait for the peer's public address (and
+/// its local one, when the server saw us both behind the same public IP).
 async fn punch(
     sock: &UdpSocket,
     server: SocketAddr,
     session: SessionId,
     role: Role,
-) -> Result<SocketAddr, NetError> {
-    let msg = signal::encode_udp(&Udp::Punch { session, role });
+) -> Result<(SocketAddr, Option<SocketAddr>), NetError> {
+    let local = local_addr_toward(sock, server).map(Into::into);
+    let msg = signal::encode_udp(&Udp::Punch {
+        session,
+        role,
+        local,
+    });
     let mut buf = [0u8; 256];
     tokio::time::timeout(PUNCH_TIMEOUT, async {
         loop {
@@ -278,14 +314,31 @@ async fn punch(
             if let Ok(Ok((n, from))) =
                 tokio::time::timeout(Duration::from_millis(200), sock.recv_from(&mut buf)).await
                 && from == server
-                && let Some(Udp::Peer { addr }) = signal::decode_udp(&buf[..n])
+                && let Some(Udp::Peer { addr, local }) = signal::decode_udp(&buf[..n])
             {
-                return Ok::<_, NetError>(addr.into());
+                return Ok::<_, NetError>((addr.into(), local.map(Into::into)));
             }
         }
     })
     .await
     .map_err(|_| NetError::Protocol("rendezvous timed out".into()))?
+}
+
+/// `sock`'s address on its own network: the IP of the interface that routes to `server`
+/// (asking the OS; nothing is sent) with `sock`'s port.
+fn local_addr_toward(sock: &UdpSocket, server: SocketAddr) -> Option<SocketAddr> {
+    let port = sock.local_addr().ok()?.port();
+    let bind: SocketAddr = if server.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    }
+    .parse()
+    .ok()?;
+    let probe = std::net::UdpSocket::bind(bind).ok()?;
+    probe.connect(server).ok()?;
+    let ip = probe.local_addr().ok()?.ip();
+    (!ip.is_unspecified()).then_some(SocketAddr::new(ip, port))
 }
 
 async fn probe(sock: &UdpSocket, peer: SocketAddr) {
