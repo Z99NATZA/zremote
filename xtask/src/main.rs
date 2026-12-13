@@ -1,5 +1,6 @@
 //! `cargo xtask <command>` — see `docs/dev/xtask.md`.
 
+mod asm;
 mod deps;
 mod footprint;
 mod perf;
@@ -17,7 +18,9 @@ usage: cargo xtask <command>
 
   footprint [--no-clean]   build profile `dist`, report binary size / deps / build time
   check-deps               enforce crate dependency rules (docs/architecture.md)
-  fetch-tools [--mingw]    download Xvfb/Xephyr/nasm (+ mingw-w64) into .tools/ (no sudo)
+  check-asm [DIR...]       fail if openh264 was built without its SIMD assembly
+  fetch-tools [--mingw]    download Xvfb/Xephyr/nasm (+ mingw-w64) into .tools/ (no sudo);
+                           on Windows: nasm.exe only
   test-x11                 run all tests with X11 integration tests on a fresh Xvfb
   dist-windows             cross-compile zremote.exe with cargo-xwin
   screenshot DISPLAY OUT   save an X display as PNG (UI checks on Xvfb)
@@ -31,6 +34,7 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("footprint") => footprint::run(!args.iter().any(|a| a == "--no-clean")),
         Some("check-deps") => deps::run(),
+        Some("check-asm") => asm::run(&args[1..]),
         Some("fetch-tools") => tools::fetch(args.iter().any(|a| a == "--mingw")),
         Some("test-x11") => tools::test_x11(),
         Some("dist-windows") => dist_windows(),
@@ -69,6 +73,7 @@ fn dist_windows() -> Result<()> {
     if !status.success() {
         bail!("no Windows toolchain: run `cargo xtask fetch-tools --mingw` or install cargo-xwin");
     }
+    asm::check(&root().join("target/x86_64-pc-windows-msvc/dist"))?;
     println!("built target/x86_64-pc-windows-msvc/dist/zremote.exe");
     Ok(())
 }
@@ -122,6 +127,7 @@ fn dist_windows_mingw(gcc: &std::path::Path) -> Result<()> {
     if !status.success() {
         bail!("mingw build failed");
     }
+    asm::check(&root().join("target/x86_64-pc-windows-gnu/dist"))?;
     let exe = root().join("target/x86_64-pc-windows-gnu/dist/zremote.exe");
     let out = Command::new(tool("objdump")).arg("-p").arg(&exe).output()?;
     let dlls: Vec<String> = String::from_utf8_lossy(&out.stdout)

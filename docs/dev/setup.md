@@ -9,6 +9,8 @@ cargo xtask test-x11               # test ทั้งหมดรวม X11 บ
 cargo xtask perf                   # วัดผลเทียบเป้า
 ```
 
+บน Windows: `cargo xtask fetch-tools` โหลดแค่ `nasm.exe` (จำเป็นสำหรับ encoder) แล้วรัน `cargo xtask check-asm` หลัง build
+
 ไม่มีเครื่องมือไหนต้องติดตั้งด้วย sudo: `.tools/` คือไฟล์จาก `apt-get download` ที่แตกไว้ในโปรเจกต์ (อยู่ใน `.gitignore`)
 
 ---

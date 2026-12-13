@@ -10,6 +10,14 @@ Remote desktop (ดูจอ + ควบคุม) สำหรับ Linux แ�
 cargo build --release            # → target/release/zremote
 ```
 
+Build บน Windows เอง: ต้องมี `nasm` สำหรับ SIMD ของ openh264 (ไม่มี → encoder ช้าลง ~4 เท่า)
+
+```powershell
+cargo xtask fetch-tools          # ครั้งแรกครั้งเดียว: nasm 2.16 → .tools\usr\bin\nasm.exe
+cargo build --release            # → target\release\zremote.exe
+cargo xtask check-asm            # ตรวจว่า openh264 ได้ assembly จริง
+```
+
 Windows `.exe` (cross-compile จาก Linux ได้ ไม่ต้องใช้ sudo):
 
 ```bash

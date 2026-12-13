@@ -23,8 +23,22 @@ fn tools_dir() -> PathBuf {
     root().join(".tools")
 }
 
-/// `apt-get download` + `dpkg-deb -x` into `.tools/` (no root needed).
+/// NASM for native Windows builds. 2.16.x on purpose: NASM 3.02 segfaults on `-fwin64 -g`
+/// (cargo passes DEBUG=true for `profile.release` with debuginfo), and openh264 then silently
+/// builds without assembly. nasm.us publishes no checksums; this is the hash of the file we
+/// tested, so a changed upload fails loudly.
+const NASM_WIN_VERSION: &str = "2.16.03";
+const NASM_WIN_SHA256: &str = "3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6";
+
+/// Linux: `apt-get download` + `dpkg-deb -x` into `.tools/` (no root needed).
+/// Windows: nasm.exe into `.tools/usr/bin/`, where `.cargo/config.toml` points `NASM`.
 pub fn fetch(mingw: bool) -> Result<()> {
+    if cfg!(windows) {
+        if mingw {
+            println!("--mingw is for cross-compiling from Linux; skipped on Windows");
+        }
+        return fetch_nasm_windows();
+    }
     let debs = tools_dir().join("debs");
     std::fs::create_dir_all(&debs)?;
     let ok = Command::new("apt-get")
@@ -53,6 +67,60 @@ pub fn fetch(mingw: bool) -> Result<()> {
         }
     }
     println!("tools in {}", tools_dir().join("usr/bin").display());
+    Ok(())
+}
+
+/// Download the pinned NASM zip with the curl.exe / tar.exe that ship with Windows 10+.
+fn fetch_nasm_windows() -> Result<()> {
+    let v = NASM_WIN_VERSION;
+    let dl = tools_dir().join("dl");
+    std::fs::create_dir_all(&dl)?;
+    let zip = dl.join(format!("nasm-{v}-win64.zip"));
+    let url = format!("https://www.nasm.us/pub/nasm/releasebuilds/{v}/win64/nasm-{v}-win64.zip");
+    let ok = Command::new("curl.exe")
+        .args(["-sSfL", "-o"])
+        .arg(&zip)
+        .arg(&url)
+        .status()
+        .context("curl.exe")?
+        .success();
+    if !ok {
+        bail!("download failed: {url}");
+    }
+
+    let out = Command::new("certutil")
+        .args(["-hashfile"])
+        .arg(&zip)
+        .arg("SHA256")
+        .output()
+        .context("certutil")?;
+    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    let hash: String = text
+        .lines()
+        .map(|l| l.replace(' ', ""))
+        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or_default();
+    if hash != NASM_WIN_SHA256 {
+        let _ = std::fs::remove_file(&zip);
+        bail!("{url}: sha256 {hash:?} != pinned {NASM_WIN_SHA256}");
+    }
+
+    let ok = Command::new("tar.exe")
+        .arg("-xf")
+        .arg(&zip)
+        .current_dir(&dl)
+        .status()
+        .context("tar.exe")?
+        .success();
+    if !ok {
+        bail!("tar -xf {} failed", zip.display());
+    }
+    let bin = tools_dir().join("usr/bin");
+    std::fs::create_dir_all(&bin)?;
+    let exe = bin.join("nasm.exe");
+    std::fs::copy(dl.join(format!("nasm-{v}/nasm.exe")), &exe)?;
+    println!("nasm {v} in {}", exe.display());
+    println!("if openh264 was already built without it: cargo clean -p openh264-sys2");
     Ok(())
 }
 

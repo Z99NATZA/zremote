@@ -26,6 +26,7 @@ pub fn run(clean: bool) -> Result<()> {
     if !status.success() {
         bail!("dist build failed");
     }
+    crate::asm::check(&target_dir.join("dist"))?;
     let build_s = start.elapsed().as_secs_f64();
 
     let exe = target_dir
