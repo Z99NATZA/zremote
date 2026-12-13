@@ -67,6 +67,15 @@ struct App {
     repaint_at: Option<Instant>,
     server: Option<ServerAddrs>,
     saved_identity: Option<Identity>,
+    /// Home window size and state from before the session view took over the window;
+    /// put back when the session ends. `None` while no session view is shown.
+    home_window: Option<HomeWindow>,
+}
+
+#[derive(Clone, Copy)]
+struct HomeWindow {
+    size: winit::dpi::PhysicalSize<u32>,
+    maximized: bool,
 }
 
 impl App {
@@ -99,6 +108,7 @@ impl App {
             repaint_at: None,
             server,
             saved_identity,
+            home_window: None,
         }
     }
 
@@ -129,8 +139,14 @@ impl App {
             self.home.error = reason;
             let mut r = self.remote.take().expect("checked");
             r.destroy(&mut gfx.egui.painter);
-            gfx.win.window.set_maximized(false);
-            let _ = gfx.win.window.request_inner_size(HOME_SIZE);
+            // Only the session view resizes the window: a connect that never got there
+            // (wrong PIN, offline, ...) leaves the user's window as it is.
+            if let Some(home) = self.home_window.take() {
+                gfx.win.window.set_maximized(home.maximized);
+                if !home.maximized {
+                    let _ = gfx.win.window.request_inner_size(home.size);
+                }
+            }
         }
 
         let peer = match self.remote.as_ref().map(|r| r.session.state()) {
@@ -141,7 +157,12 @@ impl App {
             r.upload(&gfx.gl, &mut gfx.egui.painter);
             if !r.maximized {
                 r.maximized = true;
-                gfx.win.window.set_maximized(true);
+                let window = &gfx.win.window;
+                self.home_window = Some(HomeWindow {
+                    size: window.inner_size(),
+                    maximized: window.is_maximized(),
+                });
+                window.set_maximized(true);
             }
         }
 
