@@ -149,6 +149,9 @@ fn run_scene(bin: &std::path::Path, scene: Scene, seconds: u64) -> Result<SceneR
             &format!("127.0.0.1:{port}"),
             "--pin",
             PIN,
+            // Measure the LAN path only: no registration with the built-in server.
+            "--server",
+            "none",
         ])
         .env("DISPLAY", &x.display)
         .env_remove("WAYLAND_DISPLAY")

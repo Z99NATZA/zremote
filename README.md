@@ -25,12 +25,7 @@ zremote host [--pin 123456]               # host แบบไม่มีหน�
 zremote connect 192.168.1.20 --pin 123456 # client แบบไม่มีหน้าต่าง
 ```
 
-เชื่อมต่อด้วย ID ผ่าน internet ต้องมี rendezvous server:
-
-```bash
-zremote-server                            # บนเครื่องที่มี IP สาธารณะ (UDP 21116–21117)
-export ZREMOTE_SERVER=server.example.com  # บนทุกเครื่องที่ใช้ zremote
-```
+เชื่อมต่อด้วย ID ผ่าน internet ใช้ rendezvous server ที่ฝังมาใน binary แล้ว ไม่ต้องตั้งค่า (เปลี่ยน server: ดู [docs/server.md](docs/server.md))
 
 Linux Wayland ต้องมี PipeWire และ xdg-desktop-portal (มีมาให้แล้วใน GNOME / KDE รุ่นใหม่)
 

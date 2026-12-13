@@ -91,7 +91,15 @@ fn parse_allow(text: &str) -> Allow {
     a
 }
 
-/// Rendezvous server: `--server` flag, else `ZREMOTE_SERVER`, else the `server` file.
+/// Server built into the binary (`ZREMOTE_DEFAULT_SERVER` at build time, set in
+/// `.cargo/config.toml`), so customers need no setup.
+const BUILT_IN_SERVER: Option<&str> = match option_env!("ZREMOTE_DEFAULT_SERVER") {
+    Some(s) if !s.is_empty() => Some(s),
+    _ => None,
+};
+
+/// Rendezvous server: `--server` flag, else `ZREMOTE_SERVER`, else the `server` file,
+/// else the built-in one. `none` at any of these levels turns ID connections off.
 pub fn server(flag: Option<&str>) -> Result<Option<ServerAddrs>> {
     let text = flag
         .map(str::to_owned)
@@ -100,8 +108,12 @@ pub fn server(flag: Option<&str>) -> Result<Option<ServerAddrs>> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         })
-        .or_else(|| read("server").filter(|s| !s.is_empty()));
-    text.map(|t| parse_server(&t)).transpose()
+        .or_else(|| read("server").filter(|s| !s.is_empty()))
+        .or_else(|| BUILT_IN_SERVER.map(str::to_owned));
+    match text {
+        Some(t) if t.trim().eq_ignore_ascii_case("none") => Ok(None),
+        t => t.map(|t| parse_server(&t)).transpose(),
+    }
 }
 
 /// `host` or `host:port`; the relay listens on the next port up.

@@ -13,3 +13,6 @@ rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=-static"]
 # a NASM set in your environment wins (force = false).
 [env]
 NASM = { value = ".tools/usr/bin/nasm", relative = true, force = false }
+# Rendezvous server built into every binary (customers need no setup). Users can still
+# override it with --server, ZREMOTE_SERVER or the `server` file; empty = none built in.
+ZREMOTE_DEFAULT_SERVER = { value = "161.82.236.18", force = false }

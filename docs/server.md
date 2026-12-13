@@ -11,11 +11,16 @@
 zremote-server [--signal 0.0.0.0:21116] [--relay 0.0.0.0:21117]
 ```
 
-ฝั่งเครื่องที่ใช้ zremote ตั้งค่าที่อยู่ server อย่างใดอย่างหนึ่ง (เรียงตามลำดับความสำคัญ):
+ที่อยู่ server **ฝังมาใน binary แล้ว** (`ZREMOTE_DEFAULT_SERVER` ใน `.cargo/config.toml`, ตอนนี้ `161.82.236.18`) ผู้ใช้ไม่ต้องตั้งอะไร
+
+ถ้าต้องการใช้ server อื่น ตั้งอย่างใดอย่างหนึ่ง (เรียงตามลำดับความสำคัญ):
 
 1. `--server host[:port]` (CLI)
 2. `ZREMOTE_SERVER=host[:port]`
 3. ไฟล์ `~/.config/zremote/server` (Windows: `%APPDATA%\zremote\server`)
+4. ค่าที่ฝังไว้ตอน build — เปลี่ยนได้ด้วย `ZREMOTE_DEFAULT_SERVER=... cargo build` (ว่าง = ไม่ฝัง)
+
+ค่า `none` ที่ระดับไหนก็ได้ = ปิดการเชื่อมต่อด้วย ID (เช่น `cargo xtask perf` ใช้ `--server none`)
 
 relay port = signal port + 1
 
