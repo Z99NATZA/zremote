@@ -40,9 +40,14 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.active.bg_fill = PRIMARY_SOFT;
     v.widgets.active.weak_bg_fill = PRIMARY_SOFT;
     v.widgets.active.bg_stroke = Stroke::new(1.0, PRIMARY);
-    ctx.set_visuals(v);
 
-    ctx.global_style_mut(|s| {
+    // Pin the light theme and style both theme slots: `set_visuals` / `global_style_mut`
+    // only touch the current one, and egui-winit switches to the OS theme after the
+    // first frame (Windows reports Light, X11 reports none), so Windows got egui's
+    // stock visuals with borderless text fields.
+    ctx.set_theme(egui::ThemePreference::Light);
+    ctx.all_styles_mut(|s| {
+        s.visuals = v.clone();
         s.text_styles = [
             (
                 TextStyle::Small,
