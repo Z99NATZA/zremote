@@ -2,6 +2,14 @@
 
 Remote desktop (ดูจอ + ควบคุม) สำหรับ Linux และ Windows เขียนด้วย Rust
 
+## Download
+
+[![release](https://img.shields.io/github/v/release/Z99NATZA/zremote)](https://github.com/Z99NATZA/zremote/releases/latest)
+
+**Windows:** [zremote.exe](https://github.com/Z99NATZA/zremote/releases/latest/download/zremote.exe) — ไฟล์เดียว ไม่ต้องติดตั้ง
+
+Windows อาจเตือน "Windows protected your PC" เพราะไฟล์ยังไม่ได้ sign → กด **More info** → **Run anyway**
+
 ## Build
 
 ต้องมี Rust (`rustup`) — version ถูก pin ไว้ใน `rust-toolchain.toml`
