@@ -3623,7 +3623,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3798,7 +3798,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zremote-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "egui",
@@ -3819,7 +3819,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-capture"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libloading",
  "rustix 1.1.6",
@@ -3833,7 +3833,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "quinn",
  "tokio",
@@ -3845,7 +3845,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-codec"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "openh264",
  "openh264-sys2",
@@ -3857,7 +3857,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tokio",
  "tracing",
@@ -3873,7 +3873,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -3885,7 +3885,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.4.4",
  "hmac",
@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-portal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ashpd",
  "thiserror 2.0.21",
@@ -3914,7 +3914,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "serde",
@@ -3923,7 +3923,7 @@ dependencies = [
 
 [[package]]
 name = "zremote-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "quinn",
