@@ -73,6 +73,8 @@ pub fn run(args: &[String]) -> Result<()> {
         .unwrap_or(8);
     let only = arg(args, "--scene");
     let profile = arg(args, "--profile").unwrap_or("lan");
+    // Frame rate the client asks for (`connect --fps`); the host's own 30 otherwise.
+    let fps = arg(args, "--fps");
 
     if !args.iter().any(|a| a == "--no-build") {
         let ok = cargo()
@@ -91,7 +93,7 @@ pub fn run(args: &[String]) -> Result<()> {
         if only.is_some_and(|o| o != scene.name()) {
             continue;
         }
-        let r = run_scene(&bin, scene, seconds).with_context(|| scene.name())?;
+        let r = run_scene(&bin, scene, seconds, fps).with_context(|| scene.name())?;
         let rows = if profile == "lan" {
             rows(scene, &r)
         } else {
@@ -132,7 +134,12 @@ struct SceneResult {
     client_rss_mb: f64,
 }
 
-fn run_scene(bin: &std::path::Path, scene: Scene, seconds: u64) -> Result<SceneResult> {
+fn run_scene(
+    bin: &std::path::Path,
+    scene: Scene,
+    seconds: u64,
+    fps: Option<&str>,
+) -> Result<SceneResult> {
     let x = Xvfb::start(u32::from(W), u32::from(H))?;
     let stop = Arc::new(AtomicBool::new(false));
     let painter = {
@@ -173,6 +180,7 @@ fn run_scene(bin: &std::path::Path, scene: Scene, seconds: u64) -> Result<SceneR
     let mut client = Command::new(bin)
         .args(["connect", &format!("127.0.0.1:{port}"), "--pin", PIN])
         .args(["--seconds", &seconds.to_string(), "--json", "--measure"])
+        .args(fps.map(|f| ["--fps", f]).into_iter().flatten())
         .env("ZREMOTE_LOG", "warn")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
