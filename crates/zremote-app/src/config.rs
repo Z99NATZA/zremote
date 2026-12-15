@@ -2,6 +2,7 @@
 //! - `identity`: this machine's ID + secret for the rendezvous server
 //! - `server`: rendezvous server address (`host` or `host:port`)
 //! - `allow`: the owner's keyboard / mouse switches, e.g. `keyboard=on mouse=off`
+//! - `fps`: frame rate to ask for when controlling another machine, e.g. `30`
 //!
 //! Linux: `$XDG_CONFIG_HOME/zremote` (or `~/.config/zremote`); Windows: `%APPDATA%\zremote`.
 
@@ -91,6 +92,26 @@ fn parse_allow(text: &str) -> Allow {
     a
 }
 
+/// Frame rates offered on the home screen.
+pub const FPS_CHOICES: [u32; 3] = [15, 30, 60];
+
+/// Frame rate to ask for when controlling another machine; 30 when never set.
+pub fn fps() -> u32 {
+    read("fps").map_or(30, |t| parse_fps(&t))
+}
+
+pub fn save_fps(fps: u32) -> Result<()> {
+    write("fps", &format!("{fps}\n"))
+}
+
+fn parse_fps(text: &str) -> u32 {
+    text.trim()
+        .parse()
+        .ok()
+        .filter(|f| FPS_CHOICES.contains(f))
+        .unwrap_or(30)
+}
+
 /// Server built into the binary (`ZREMOTE_DEFAULT_SERVER` at build time, set in
 /// `.cargo/config.toml`), so customers need no setup.
 const BUILT_IN_SERVER: Option<&str> = match option_env!("ZREMOTE_DEFAULT_SERVER") {
@@ -162,6 +183,13 @@ mod tests {
         assert_eq!(parse_allow("keyboard=off mouse=on\n"), off);
         assert_eq!(parse_allow(""), Allow::default());
         assert_eq!(parse_allow("garbage"), Allow::default());
+    }
+
+    #[test]
+    fn fps_only_offered_values() {
+        assert_eq!(parse_fps("60\n"), 60);
+        assert_eq!(parse_fps("45"), 30);
+        assert_eq!(parse_fps("garbage"), 30);
     }
 
     #[test]

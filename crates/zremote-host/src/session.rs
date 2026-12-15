@@ -1,6 +1,6 @@
 //! One authenticated session: pipeline threads + network tasks.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use zremote_input::{Allow, Held, InputError, InputInjector};
 use zremote_net::{Authenticated, Connection, FramedRecv, NetError, VideoSend};
 use zremote_proto::slot::Latest;
 use zremote_proto::{
-    Codec, Control, DesktopInput, InputEvent, InputStatus, RawFrame, VideoHeader, clock,
+    Codec, Control, DesktopInput, InputEvent, InputStatus, MAX_FPS, RawFrame, VideoHeader, clock,
 };
 
 /// Frames allowed between encoder and network. Small = low latency; 2 keeps the pipe busy.
@@ -98,6 +98,8 @@ struct Pipeline {
     stop: AtomicBool,
     input: Arc<InputControl>,
     force_keyframe: AtomicBool,
+    /// Target frame rate: the host's setting until the controller sends `SetFps`.
+    fps: AtomicU32,
     /// Frames handed to the network / acknowledged by the client / allowed in flight.
     sent: AtomicU64,
     acked: AtomicU64,
@@ -114,6 +116,12 @@ struct Pipeline {
 }
 
 struct StopOnDrop(Arc<Pipeline>);
+
+impl Pipeline {
+    fn frame_interval(&self) -> Duration {
+        Duration::from_secs_f64(1.0 / f64::from(self.fps.load(Ordering::Relaxed).max(1)))
+    }
+}
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -161,6 +169,7 @@ pub async fn run(
         stop: AtomicBool::new(false),
         input,
         force_keyframe: AtomicBool::new(false),
+        fps: AtomicU32::new(fps.clamp(1, MAX_FPS)),
         sent: AtomicU64::new(0),
         acked: AtomicU64::new(0),
         inflight_limit: AtomicU64::new(MIN_INFLIGHT),
@@ -179,11 +188,11 @@ pub async fn run(
     let threads = [
         spawn("capture", {
             let p = pipe.clone();
-            move || capture_loop(capturer, backend, &p, fps)
+            move || capture_loop(capturer, backend, &p)
         }),
         spawn("encode", {
             let p = pipe.clone();
-            move || encode_loop(&p, &video_tx, fps)
+            move || encode_loop(&p, &video_tx)
         }),
         spawn("inject", {
             let p = pipe.clone();
@@ -255,12 +264,17 @@ pub async fn run(
                     });
                 }
                 Control::RequestKeyframe => pipe.force_keyframe.store(true, Ordering::SeqCst),
+                Control::SetFps(fps) => {
+                    let fps = fps.clamp(1, MAX_FPS);
+                    tracing::info!(fps, "frame rate set by the controller");
+                    pipe.fps.store(fps, Ordering::Relaxed);
+                }
                 Control::FrameAck { seq } => {
                     pipe.acked.fetch_max(seq, Ordering::SeqCst);
                     // Cover one *uncongested* round trip at the target frame rate, plus slack.
                     // Using the current RTT would let a growing queue allow more frames in
                     // flight, which grows the queue further.
-                    let frame_ms = 1000 / u64::from(fps.max(1));
+                    let frame_ms = 1000 / u64::from(pipe.fps.load(Ordering::Relaxed).max(1));
                     let rtt_ms = conn.rtt().as_millis().max(1) as u64;
                     pipe.rtt_ms.store(rtt_ms, Ordering::Relaxed);
                     let base = pipe
@@ -301,8 +315,7 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::thread::JoinHand
         .expect("spawn pipeline thread")
 }
 
-fn capture_loop(mut cap: Box<dyn Capturer>, backend: Backend, p: &Pipeline, fps: u32) {
-    let interval = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
+fn capture_loop(mut cap: Box<dyn Capturer>, backend: Backend, p: &Pipeline) {
     let mut next = Instant::now();
     while !p.stop.load(Ordering::Relaxed) {
         // Pace to `fps`: never capture faster than we could possibly send.
@@ -310,7 +323,7 @@ fn capture_loop(mut cap: Box<dyn Capturer>, backend: Backend, p: &Pipeline, fps:
         if now < next {
             std::thread::sleep(next - now);
         }
-        next = Instant::now() + interval;
+        next = Instant::now() + p.frame_interval();
 
         if let Some(old) = p.recycled.try_take() {
             cap.recycle(old);
@@ -360,11 +373,12 @@ fn reopen(backend: Backend, p: &Pipeline) -> Option<Box<dyn Capturer>> {
     None
 }
 
-fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
-    let frame_interval = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
+fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>) {
     let mut encoder: Option<Box<dyn zremote_codec::VideoEncoder>> = None;
     let mut rate: Option<RateController> = None;
     let mut enc_size = (0, 0);
+    // Frame rate the encoder was opened for: its bitrate depends on it.
+    let mut enc_fps = 0;
     // After the encoder skips a frame (rate control), don't retry before the next frame slot.
     let mut retry_at: Option<Instant> = None;
     // Last frame sent, kept for the still-screen refresh, and whether it still needs one.
@@ -424,7 +438,8 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
             }
             continue;
         };
-        if encoder.is_none() || enc_size != (frame.width, frame.height) {
+        let fps = p.fps.load(Ordering::Relaxed);
+        if encoder.is_none() || enc_size != (frame.width, frame.height) || enc_fps != fps {
             let cfg = EncoderConfig::for_screen(frame.width, frame.height, fps);
             match zremote_codec::open_encoder(cfg) {
                 Ok(e) => {
@@ -432,6 +447,7 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
                     encoder = Some(e);
                     rate = Some(RateController::new(cfg.bitrate_bps, Instant::now()));
                     enc_size = (frame.width, frame.height);
+                    enc_fps = fps;
                     // A frame of the old size cannot be refreshed with the new encoder.
                     needs_refresh = false;
                     if let Some(old) = last.take() {
@@ -468,7 +484,7 @@ fn encode_loop(p: &Pipeline, tx: &tmpsc::Sender<EncodedFrame>, fps: u32) {
                 if let Some(stale) = p.frames.put_if_empty(frame) {
                     p.recycled.put(stale);
                 }
-                retry_at = Some(Instant::now() + frame_interval);
+                retry_at = Some(Instant::now() + p.frame_interval());
             }
             Err(e) => {
                 tracing::warn!("encode: {e}");

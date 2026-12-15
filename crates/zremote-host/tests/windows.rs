@@ -71,6 +71,7 @@ fn input_reaches_the_windows_desktop() {
             target: Target::Direct(addr.unwrap()),
             pin: "123456".into(),
             name: "test".into(),
+            fps: None,
         },
         || {},
     );

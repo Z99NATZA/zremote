@@ -2,11 +2,12 @@
 
 ## สรุป
 
-- 1 session = 1 QUIC connection (ALPN `zremote/2`) แยก 3 channel: **Control**, **Input**, **Video**
+- 1 session = 1 QUIC connection (ALPN `zremote/3`) แยก 3 channel: **Control**, **Input**, **Video**
 - ทุก message: `[len: u32 LE][body]`, body เป็น [postcard](https://docs.rs/postcard)
 - Key ส่งเป็น **ตำแหน่งปุ่ม** (USB HID usage) — layout ภาษาเป็นของ host
 - Mouse ส่งเป็น **สัดส่วนของจอ** (`u16` 0–65535) — จอสองฝั่งขนาดต่างกันได้
 - เวลาเป็น µs ของ monotonic clock ฝั่ง host
+- client เลือก fps เองด้วย `SetFps` (host ใช้ค่าของตัวเองถ้า client ไม่ส่ง)
 - client ส่ง `FrameAck` ทุกเฟรม → host ไม่ปล่อยเฟรมค้างบนสายเกินที่ RTT ต้องใช้ (latency ไม่สะสม)
 - เชื่อมต่อด้วย ID ผ่าน rendezvous server: ดู [server.md](server.md)
 
@@ -16,15 +17,16 @@
 
 ### Version
 
-- `PROTOCOL_VERSION = 2` (`zremote-proto`) — 2 เพิ่ม `InputStatus`
+- `PROTOCOL_VERSION = 3` (`zremote-proto`) — 2 เพิ่ม `InputStatus`, 3 เพิ่ม `SetFps`
 - เปลี่ยน wire format แบบไม่ compatible → bump version และ ALPN (`zremote/N`) — peer ต่าง version จะ fail ตั้งแต่ handshake (TLS alert `no_application_protocol` → client แสดง "เวอร์ชันไม่ตรงกัน…")
+- link ไป rendezvous server ใช้ ALPN แยก `SIGNAL_ALPN = zremote/2` ที่ไม่เปลี่ยนตาม version นี้ (message ของ server มี version ของตัวเอง) → bump protocol แล้วไม่ต้อง deploy server ใหม่
 - default port: `21118`
 
 ### Channel
 
 | Channel | ลักษณะ | เนื้อหา |
 |---|---|---|
-| Control | reliable, ordered | `Hello`, `AuthStep`, `AuthResult`, `SessionStart`, `RequestKeyframe`, `FrameAck`, `Ping`/`Pong`, `Bye`, `InputStatus` |
+| Control | reliable, ordered | `Hello`, `AuthStep`, `AuthResult`, `SessionStart`, `SetFps`, `RequestKeyframe`, `FrameAck`, `Ping`/`Pong`, `Bye`, `InputStatus` |
 | Input | reliable, ordered, priority สูงสุด | `InputEvent` |
 | Video | reliable stream เดียว | `VideoHeader` + H.264 — decode พังเมื่อไหร่ client ส่ง `RequestKeyframe` |
 
@@ -71,6 +73,13 @@ client                                   host
 - cert ของ host เป็น self-signed สร้างใหม่ทุกครั้ง; client ยอมรับทุก cert แต่ยังตรวจ handshake signature
 - กัน brute force (`AuthLimiter`): ต่อ IP ผิดฟรี 3 ครั้ง แล้ว lock 10 s → 20 s → … ≤ 10 นาที; ทั้งเครื่องผิดเกิน 20 ครั้ง/นาที → lock ทุกคน 1 นาที
 - host ส่ง `AuthResult(Err)` แล้วรอจนถึงปลายทางก่อนปิด connection
+
+### Frame rate (`SetFps`)
+
+- client ส่ง `SetFps(n)` ทันทีหลัง auth (ค่าจากหน้าหลัก หรือ `connect --fps N`)
+- host clamp เป็น `1..=MAX_FPS` (60) แล้วใช้ทั้ง capture, flow control และ bitrate เริ่มต้นของ encoder (bitrate ∝ fps)
+- encoder เปิดไปแล้วที่ fps อื่น → สร้างใหม่ (ได้ keyframe 1 เฟรม) — เกิดได้ตอนเริ่มเมื่อ `SetFps` มาถึงหลังเฟรมแรก
+- ส่งซ้ำระหว่าง session ได้ (UI ยังไม่มีปุ่มนี้)
 
 ### Flow control (`FrameAck`)
 

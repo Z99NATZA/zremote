@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! zremote host    [--listen ADDR] [--pin PIN] [--fps N] [--server S]
-//! zremote connect ID|ADDR --pin PIN [--server S] [--seconds N] [--json] [--measure]
+//! zremote connect ID|ADDR --pin PIN [--server S] [--fps N] [--seconds N] [--json] [--measure]
 //! ```
 //! `--measure` reads the glass-to-glass marker painted by `cargo xtask perf`.
 //! ```text
@@ -146,6 +146,11 @@ pub fn connect(args: &Args) -> Result<()> {
             target,
             pin,
             name: zremote_net::local_name(),
+            fps: args
+                .value("--fps")
+                .map(str::parse)
+                .transpose()
+                .context("--fps")?,
         },
         || {},
     );

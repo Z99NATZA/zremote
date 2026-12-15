@@ -40,6 +40,9 @@ pub enum Control {
     /// Host → client: whether keyboard / mouse input reaches the host's desktop. Sent once
     /// input is set up, and again on every change.
     InputStatus(InputStatus),
+    /// Client → host: the frame rate the controller wants. Sent right after auth; the host
+    /// clamps it to `1..=MAX_FPS` and keeps its own setting until this arrives.
+    SetFps(u32),
 }
 
 /// What happens to the client's keyboard / mouse input on the host.

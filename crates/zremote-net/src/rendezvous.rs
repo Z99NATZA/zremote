@@ -81,9 +81,12 @@ async fn signal_conn(
     ep: &Endpoint,
     server: ServerAddrs,
 ) -> Result<(Connection, FramedSend<ToServer>, FramedRecv<FromServer>), NetError> {
-    let conn = tokio::time::timeout(Duration::from_secs(10), crate::connect(ep, server.signal))
-        .await
-        .map_err(|_| NetError::Protocol("server unreachable".into()))??;
+    let conn = tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::connect_signal(ep, server.signal),
+    )
+    .await
+    .map_err(|_| NetError::Protocol("server unreachable".into()))??;
     let (s, r) = conn.open_bi().await?;
     Ok((conn, FramedSend::new(s), FramedRecv::new(r)))
 }
@@ -125,7 +128,7 @@ pub async fn host_link(
 /// Host: answer one incoming session. Returns the peer connection (direct or relayed),
 /// ready for [`crate::host_handshake`].
 pub async fn host_accept(server: ServerAddrs, session: SessionId) -> Result<Connection, NetError> {
-    let cfg = endpoint::server_config_with_transport()?;
+    let cfg = endpoint::server_config_with_transport(crate::ALPN)?;
 
     // Direct path.
     let direct = async {
@@ -218,7 +221,7 @@ pub async fn client_connect(
         }
         other => return Err(NetError::Protocol(format!("unexpected {other:?}"))),
     }
-    let client_cfg = endpoint::client_config_with_transport()?;
+    let client_cfg = endpoint::client_config_with_transport(crate::ALPN)?;
 
     // Direct.
     let sock = fresh_socket(server.relay).await?;
@@ -351,7 +354,7 @@ async fn probe(sock: &UdpSocket, peer: SocketAddr) {
 /// While waiting for the client, re-open our NAT mapping toward it every 200 ms.
 /// quinn owns the socket now, so a small throwaway QUIC connect attempt does the poking.
 async fn keep_probing(peer: SocketAddr, ep: &Endpoint) {
-    let Ok(cfg) = endpoint::client_config_with_transport() else {
+    let Ok(cfg) = endpoint::client_config_with_transport(crate::ALPN) else {
         return;
     };
     loop {
@@ -413,5 +416,5 @@ pub fn secret_hash(secret: &[u8; 32]) -> [u8; 32] {
 
 /// For the server binary: a QUIC server config with our transport settings.
 pub fn server_quic_config() -> Result<quinn::ServerConfig, NetError> {
-    endpoint::server_config_with_transport()
+    endpoint::server_config_with_transport(crate::SIGNAL_ALPN)
 }

@@ -16,6 +16,8 @@ pub enum HomeAction {
     KickController,
     /// The owner changed the keyboard / mouse switches.
     SetAllow(Allow),
+    /// Frame rate to ask for when controlling another machine.
+    SetFps(u32),
 }
 
 /// What the home screen shows about this machine.
@@ -33,6 +35,8 @@ pub struct Home {
     pub error: Option<String>,
     /// Why the last switch change was not applied.
     pub allow_note: Option<String>,
+    /// Frame rate asked of the machine we control.
+    pub fps: u32,
     local_ip: Option<String>,
 }
 
@@ -40,6 +44,7 @@ impl Home {
     pub fn new() -> Self {
         Self {
             local_ip: local_ip(),
+            fps: crate::config::fps(),
             ..Self::default()
         }
     }
@@ -156,6 +161,18 @@ impl Home {
                         let b = ui.add_enabled(!connecting, theme::primary_button(label));
                         submit |= b.clicked();
                     });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("fps").color(theme::TEXT_MUTED));
+                    for f in crate::config::FPS_CHOICES {
+                        if ui.selectable_label(self.fps == f, f.to_string()).clicked()
+                            && self.fps != f
+                        {
+                            self.fps = f;
+                            action = Some(HomeAction::SetFps(f));
+                        }
+                    }
                 });
                 if let Some(e) = &self.error {
                     ui.label(RichText::new(e).color(theme::DANGER));

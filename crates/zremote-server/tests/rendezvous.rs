@@ -95,13 +95,13 @@ async fn unknown_id_is_offline() {
 /// While a host is offline its ID stays reserved: another secret cannot take it.
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_id_cannot_be_hijacked() {
-    use zremote_net::{FramedRecv, FramedSend, client_endpoint, connect};
+    use zremote_net::{FramedRecv, FramedSend, client_endpoint, connect_signal};
     use zremote_proto::signal::{FromServer, ToServer};
 
     let server = start_server().await;
     let register = |secret: [u8; 32]| async move {
         let ep = client_endpoint().unwrap();
-        let conn = connect(&ep, server.signal).await.unwrap();
+        let conn = connect_signal(&ep, server.signal).await.unwrap();
         let (s, r) = conn.open_bi().await.unwrap();
         let (mut tx, mut rx) = (
             FramedSend::<ToServer>::new(s),

@@ -12,7 +12,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 
-use crate::{ALPN, NetError};
+use crate::NetError;
 
 /// ring instead of aws-lc-rs: builds with a plain C compiler on Linux and for Windows
 /// (aws-lc-rs needs cmake). We lose only post-quantum key exchange.
@@ -21,7 +21,7 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-pub fn server_config() -> Result<QuicServerConfig, NetError> {
+pub fn server_config(alpn: &[u8]) -> Result<QuicServerConfig, NetError> {
     let ck = rcgen::generate_simple_self_signed(vec!["zremote".to_owned()])
         .map_err(|e| NetError::Protocol(format!("certificate: {e}")))?;
     let cert = ck.cert.der().clone();
@@ -31,18 +31,18 @@ pub fn server_config() -> Result<QuicServerConfig, NetError> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)?;
-    cfg.alpn_protocols = vec![ALPN.to_vec()];
+    cfg.alpn_protocols = vec![alpn.to_vec()];
     QuicServerConfig::try_from(cfg).map_err(|e| NetError::Protocol(e.to_string()))
 }
 
-pub fn client_config() -> Result<QuicClientConfig, NetError> {
+pub fn client_config(alpn: &[u8]) -> Result<QuicClientConfig, NetError> {
     let provider = provider();
     let mut cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PakeVerified(provider)))
         .with_no_client_auth();
-    cfg.alpn_protocols = vec![ALPN.to_vec()];
+    cfg.alpn_protocols = vec![alpn.to_vec()];
     QuicClientConfig::try_from(cfg).map_err(|e| NetError::Protocol(e.to_string()))
 }
 

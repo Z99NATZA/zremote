@@ -119,6 +119,7 @@ impl App {
                 target,
                 pin,
                 name: zremote_net::local_name(),
+                fps: Some(self.home.fps),
             },
             move || wake(),
         );
@@ -219,6 +220,11 @@ impl App {
                     }
                 } else {
                     self.home.allow_note = Some("อีกฝั่งกำลังใช้งานอยู่ เปิดกลับได้เมื่ออีกฝั่งหยุดขยับสักครู่".into());
+                }
+            }
+            Some(HomeAction::SetFps(f)) => {
+                if let Err(e) = crate::config::save_fps(f) {
+                    tracing::warn!("cannot save fps: {e:#}");
                 }
             }
             None => {}

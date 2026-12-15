@@ -87,6 +87,7 @@ fn switched_off_input_never_reaches_the_screen() {
             target: Target::Direct(addr.unwrap()),
             pin: "123456".into(),
             name: "test".into(),
+            fps: None,
         },
         || {},
     );

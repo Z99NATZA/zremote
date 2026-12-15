@@ -47,4 +47,4 @@ Linux Wayland ต้องมี PipeWire และ xdg-desktop-portal (มี�
 
 ## เอกสาร
 
-ทุกอย่างอื่นอยู่ใน [docs/](docs/README.md)
+[docs/](docs/README.md)

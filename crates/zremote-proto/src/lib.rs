@@ -22,7 +22,10 @@ pub use message::{ByeReason, Control, DesktopInput, InputStatus};
 pub use wire::WireError;
 
 /// Bumped on any incompatible change to the wire format.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
+
+/// Highest frame rate a controller can ask for (`Control::SetFps`).
+pub const MAX_FPS: u32 = 60;
 
 /// Default port for direct (LAN) connections.
 pub const DEFAULT_PORT: u16 = 21118;

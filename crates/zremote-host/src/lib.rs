@@ -35,6 +35,7 @@ const HANDSHAKES_TOTAL: usize = 16;
 pub struct HostConfig {
     pub listen: SocketAddr,
     pub pin: String,
+    /// Frame rate until the controller asks for its own (`Control::SetFps`).
     pub fps: u32,
     pub name: String,
     /// Register with a rendezvous server to be reachable by ID over the internet.

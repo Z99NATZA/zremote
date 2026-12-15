@@ -30,6 +30,8 @@ pub struct ClientConfig {
     pub target: Target,
     pub pin: String,
     pub name: String,
+    /// Frame rate to ask the host for; `None` leaves it to the host.
+    pub fps: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,6 +235,9 @@ async fn run(
     };
     let auth = zremote_net::client_handshake(&conn, &config.pin, &config.name).await?;
     let (mut ctrl_send, mut ctrl_recv) = (auth.send, auth.recv);
+    if let Some(fps) = config.fps {
+        ctrl_send.send(&Control::SetFps(fps)).await?;
+    }
 
     match ctrl_recv.recv().await? {
         Control::SessionStart { .. } => {}

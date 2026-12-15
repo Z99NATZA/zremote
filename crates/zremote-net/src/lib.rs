@@ -14,17 +14,21 @@ pub mod rendezvous;
 mod tls;
 
 pub use auth::{Authenticated, client_handshake, host_handshake};
-pub use endpoint::{client_endpoint, connect, server_endpoint};
+pub use endpoint::{client_endpoint, connect, connect_signal, server_endpoint};
 pub use framed::{FramedRecv, FramedSend, VideoRecv, VideoSend};
 pub use limiter::AuthLimiter;
 pub use quinn::{Connection, Endpoint};
 use zremote_proto::message::AuthError;
 
 /// QUIC ALPN, includes the protocol version so mismatched peers fail at the handshake.
-pub const ALPN: &[u8] = b"zremote/2";
+pub const ALPN: &[u8] = b"zremote/3";
+
+/// QUIC ALPN of the link to the rendezvous server. Fixed: the server's messages carry their
+/// own version (`signal::MAGIC`), so a session protocol change needs no server update.
+pub const SIGNAL_ALPN: &[u8] = b"zremote/2";
 
 const _: () = assert!(
-    zremote_proto::PROTOCOL_VERSION == 2,
+    zremote_proto::PROTOCOL_VERSION == 3,
     "update ALPN with the version"
 );
 
